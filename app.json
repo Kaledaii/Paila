@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "stepquest",
+    "name": "StepQuest",
     "slug": "stepquest",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -10,6 +10,10 @@
       "supportsTablet": true
     },
     "android": {
+      "package": "com.stepquest.app",
+      "permissions": [
+        "android.permission.ACTIVITY_RECOGNITION"
+      ],
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/android-icon-foreground.png",
@@ -23,6 +27,12 @@
     },
     "plugins": [
       "expo-font"
-    ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "3e511e37-54ba-4691-a0e0-68103198c8ea"
+      }
+    },
+    "owner": "kale_dai"
   }
 }

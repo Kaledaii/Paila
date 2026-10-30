@@ -1,12 +1,20 @@
 import { SpaceGrotesk_400Regular, SpaceGrotesk_600SemiBold, SpaceGrotesk_700Bold, useFonts } from '@expo-google-fonts/space-grotesk';
 import { StatusBar } from 'expo-status-bar';
-import { Accelerometer, Pedometer } from 'expo-sensors';
-import { useEffect, useRef, useState } from 'react';
-import { Platform, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useState } from 'react';
+import { NativeModules, PermissionsAndroid, Platform, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 const dailyGoal = 8000;
 
-type StepSubscription = { remove: () => void };
+type BackgroundStepSnapshot = {
+  lastSyncedAt: number;
+  steps: number;
+};
+
+const stepTracking = NativeModules.StepTracking as {
+  getDailySteps: () => Promise<BackgroundStepSnapshot>;
+  start: () => Promise<void>;
+  stop: () => Promise<void>;
+} | null;
 
 export default function App() {
   const [fontsLoaded] = useFonts({
@@ -16,64 +24,91 @@ export default function App() {
   });
   const [isPedometerAvailable, setIsPedometerAvailable] = useState<boolean | null>(null);
   const [isTracking, setIsTracking] = useState(false);
-  const [sessionSteps, setSessionSteps] = useState(0);
+  const [dailySteps, setDailySteps] = useState(0);
+  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const [trackingMessage, setTrackingMessage] = useState('Ready when you are.');
-  const subscription = useRef<StepSubscription | null>(null);
-  const lastMagnitude = useRef(1);
-  const lastStepAt = useRef(0);
 
   useEffect(() => {
-    Pedometer.isAvailableAsync()
-      .then(setIsPedometerAvailable)
-      .catch(() => setIsPedometerAvailable(false));
+    const refreshSteps = async () => {
+      if (!stepTracking) {
+        setTrackingMessage('Install the latest StepQuest build to enable continuous tracking.');
+        return;
+      }
 
-    return () => subscription.current?.remove();
+      try {
+        const snapshot = await stepTracking.getDailySteps();
+        setDailySteps(snapshot.steps);
+        setLastSyncedAt(snapshot.lastSyncedAt || null);
+      } catch {
+        setTrackingMessage('StepQuest could not read the background tracker.');
+      }
+    };
+
+    const prepareTracking = async () => {
+      if (!stepTracking) {
+        setTrackingMessage('Install the latest StepQuest build to enable continuous tracking.');
+        return;
+      }
+
+      try {
+        const hasPermission = await PermissionsAndroid.check(
+          PermissionsAndroid.PERMISSIONS.ACTIVITY_RECOGNITION,
+        );
+        setIsPedometerAvailable(hasPermission);
+        if (hasPermission) {
+          await stepTracking.start();
+          setIsTracking(true);
+          setTrackingMessage('Background tracking is on. StepQuest keeps counting when locked.');
+        }
+      } catch {
+        setIsPedometerAvailable(false);
+      } finally {
+        await refreshSteps();
+      }
+    };
+
+    prepareTracking();
+    const refreshInterval = setInterval(refreshSteps, 5000);
+
+    return () => clearInterval(refreshInterval);
   }, []);
 
   const toggleTracking = async () => {
+    if (!stepTracking) {
+      setTrackingMessage('Install the latest StepQuest build to enable continuous tracking.');
+      return;
+    }
+
     if (isTracking) {
-      subscription.current?.remove();
-      subscription.current = null;
+      await stepTracking.stop();
       setIsTracking(false);
-      setTrackingMessage('Walk paused. Your session steps are still saved on screen.');
+      setTrackingMessage('Tracking paused. Today’s steps are saved on this phone.');
       return;
     }
 
-    if (!isPedometerAvailable) {
-      setTrackingMessage('This phone does not expose a step counter to Expo Go.');
+    const permission = await PermissionsAndroid.request(
+      PermissionsAndroid.PERMISSIONS.ACTIVITY_RECOGNITION,
+    );
+    if (permission !== PermissionsAndroid.RESULTS.GRANTED) {
+      setTrackingMessage(
+        Platform.OS === 'android'
+          ? 'Allow physical activity access to count your steps.'
+          : 'Allow motion access to count your steps.',
+      );
       return;
     }
 
-    if (Platform.OS === 'ios') {
-      const permission = await Pedometer.requestPermissionsAsync();
-      if (permission.status !== 'granted') {
-        setTrackingMessage('Allow motion access to count your steps.');
-        return;
-      }
-    }
-
-    setSessionSteps(0);
-    lastMagnitude.current = 1;
-    lastStepAt.current = 0;
-    Accelerometer.setUpdateInterval(100);
-    subscription.current = Accelerometer.addListener(({ x, y, z }) => {
-      const magnitude = Math.sqrt(x * x + y * y + z * z);
-      const movement = Math.abs(magnitude - lastMagnitude.current);
-      const now = Date.now();
-
-      if (movement > 0.12 && now - lastStepAt.current > 450) {
-        lastStepAt.current = now;
-        setSessionSteps((currentSteps) => currentSteps + 1);
-      }
-
-      lastMagnitude.current = magnitude;
-    });
+    await stepTracking.start();
+    setIsPedometerAvailable(true);
     setIsTracking(true);
-    setTrackingMessage('Motion tracking is live. Walk naturally with your phone.');
+    setTrackingMessage('Background tracking is on. Updates can arrive in small batches.');
   };
 
-  const progress = Math.min(Math.round((sessionSteps / dailyGoal) * 100), 100);
-  const distance = (sessionSteps * 0.00075).toFixed(2);
+  const progress = Math.min(Math.round((dailySteps / dailyGoal) * 100), 100);
+  const distance = (dailySteps * 0.00075).toFixed(2);
+  const lastSyncedLabel = lastSyncedAt
+    ? new Date(lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    : 'Not synced yet';
 
   if (!fontsLoaded) {
     return <SafeAreaView style={styles.loadingScreen} />;
@@ -95,9 +130,9 @@ export default function App() {
 
         <View style={styles.heroCard}>
           <View style={styles.heroGlow} />
-          <Text style={styles.heroLabel}>LIVE STEP COUNT</Text>
+          <Text style={styles.heroLabel}>TODAY'S STEP COUNT</Text>
           <View style={styles.stepsLine}>
-            <Text style={styles.stepNumber}>{sessionSteps.toLocaleString()}</Text>
+            <Text style={styles.stepNumber}>{dailySteps.toLocaleString()}</Text>
             <Text style={styles.stepUnit}>steps</Text>
           </View>
           <Text style={styles.goalCopy}>Today’s target: {dailyGoal.toLocaleString()} steps</Text>
@@ -107,15 +142,16 @@ export default function App() {
           </View>
           <View style={styles.progressDetails}>
             <Text style={styles.progressPercent}>{progress}% COMPLETE</Text>
-            <Text style={styles.remainingSteps}>{Math.max(dailyGoal - sessionSteps, 0).toLocaleString()} LEFT</Text>
+            <Text style={styles.remainingSteps}>{Math.max(dailyGoal - dailySteps, 0).toLocaleString()} LEFT</Text>
           </View>
         </View>
 
         <View style={styles.statusRow}>
           <View style={[styles.statusDot, isTracking && styles.statusDotActive]} />
           <Text style={styles.statusText}>
-            {isTracking ? 'MOTION TRACKING ACTIVE' : isPedometerAvailable ? 'MOTION SENSOR READY' : 'CHECKING MOTION SENSOR'}
+            {isTracking ? 'HARDWARE STEP TRACKING ACTIVE' : isPedometerAvailable ? 'HARDWARE STEP SENSOR READY' : 'CHECKING STEP SENSOR'}
           </Text>
+          <Text style={styles.syncText}>LAST SYNC {lastSyncedLabel.toUpperCase()}</Text>
         </View>
 
         <View style={styles.metricRow}>
@@ -127,13 +163,13 @@ export default function App() {
           <View style={styles.metricDivider} />
           <View style={styles.metricCard}>
             <Text style={styles.metricSymbol}>⚡</Text>
-            <Text style={styles.metricValue}>{Math.round(sessionSteps / 110)} min</Text>
+            <Text style={styles.metricValue}>{Math.round(dailySteps / 110)} min</Text>
             <Text style={styles.metricLabel}>Active time</Text>
           </View>
           <View style={styles.metricDivider} />
           <View style={styles.metricCard}>
             <Text style={styles.metricSymbol}>✦</Text>
-            <Text style={styles.metricValue}>{sessionSteps * 2}</Text>
+            <Text style={styles.metricValue}>{dailySteps * 2}</Text>
             <Text style={styles.metricLabel}>Quest XP</Text>
           </View>
         </View>
@@ -157,7 +193,7 @@ export default function App() {
           <View style={styles.buttonIconWrap}>
             <Text style={styles.buttonIcon}>{isTracking ? 'Ⅱ' : '▶'}</Text>
           </View>
-          <Text style={styles.trackButtonText}>{isTracking ? 'Pause step tracking' : 'Start step tracking'}</Text>
+          <Text style={styles.trackButtonText}>{isTracking ? 'Pause background tracking' : 'Enable background tracking'}</Text>
           <Text style={styles.buttonArrow}>→</Text>
         </Pressable>
 
@@ -192,6 +228,7 @@ const styles = StyleSheet.create({
   statusDot: { backgroundColor: '#F4BC5D', borderRadius: 4, height: 8, marginRight: 8, width: 8 },
   statusDotActive: { backgroundColor: '#68E38C' },
   statusText: { color: '#8492A7', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 10, letterSpacing: 1.1 },
+  syncText: { color: '#66758C', fontFamily: 'SpaceGrotesk_600SemiBold', fontSize: 9, letterSpacing: 0.6, marginLeft: 'auto' },
   metricRow: { alignItems: 'center', backgroundColor: '#101824', borderRadius: 22, flexDirection: 'row', paddingHorizontal: 4, paddingVertical: 19 },
   metricCard: { alignItems: 'center', flex: 1 },
   metricSymbol: { color: '#D8FF5E', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 17, marginBottom: 7 },

@@ -3,6 +3,9 @@
 # dependencies
 node_modules/
 
+# Android install packages are downloaded build artifacts, not source code.
+*.apk
+
 # Expo
 .expo/
 dist/
