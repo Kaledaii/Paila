@@ -35,8 +35,14 @@ type BackgroundStepSnapshot = {
   streak?: number;
 };
 
+type DailyHistory = {
+  date: string;
+  steps: number;
+};
+
 const stepTracking = NativeModules.StepTracking as {
   getDailySteps: () => Promise<BackgroundStepSnapshot>;
+  getWeeklyHistory?: () => Promise<DailyHistory[]>;
   markCelebrationSeen: (questIndex: number) => Promise<void>;
   markWelcomeSeen: () => Promise<void>;
   start: () => Promise<void>;
@@ -56,7 +62,9 @@ export default function App() {
   const [dailyBonusXp, setDailyBonusXp] = useState(0);
   const [lifetimeXp, setLifetimeXp] = useState(0);
   const [streak, setStreak] = useState(0);
+  const [weeklyHistory, setWeeklyHistory] = useState<DailyHistory[]>([]);
   const [previewSteps, setPreviewSteps] = useState<number | null>(null);
+  const [previewWeek, setPreviewWeek] = useState(false);
   const [guideVisible, setGuideVisible] = useState(false);
   const [celebrationIndex, setCelebrationIndex] = useState<number | null>(null);
   const overlayOpacity = useRef(new Animated.Value(0)).current;
@@ -82,6 +90,11 @@ export default function App() {
         setLifetimeXp(snapshot.lifetimeXp ?? snapshot.steps * 2);
         setStreak(snapshot.streak ?? 0);
         setLastSyncedAt(snapshot.lastSyncedAt || null);
+
+        if (stepTracking.getWeeklyHistory) {
+          const history = await stepTracking.getWeeklyHistory();
+          setWeeklyHistory(history.reverse());
+        }
 
         if (!snapshot.hasSeenWelcome && !guideHandled.current) {
           guideHandled.current = true;
@@ -232,6 +245,13 @@ export default function App() {
     { accent: '#A994FF', badge: 'MOMENTUM', reward: 500, title: 'You found your rhythm!' },
     { accent: '#FFBE69', badge: 'DAILY LEGEND', reward: 1000, title: 'Daily quest complete!' },
   ][celebrationIndex];
+  const week = previewWeek
+    ? buildPreviewWeek()
+    : weeklyHistory.length === 7
+    ? weeklyHistory.map((day, index) => ({ ...day, label: formatWeekday(day.date), today: index === 6 }))
+    : buildEmptyWeek(shownSteps);
+  const weekTotal = week.reduce((total, day) => total + day.steps, 0);
+  const completedDays = week.filter((day) => day.steps >= dailyGoal).length;
   const lastSyncedLabel = lastSyncedAt
     ? new Date(lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     : 'Not synced yet';
@@ -369,6 +389,39 @@ export default function App() {
           <QuestBadge accent="#FFBE69" icon="♛" title="Daily legend" unlocked={shownSteps >= dailyGoal} />
         </View>
 
+        <View style={styles.sectionHeading}>
+          <Text style={styles.sectionTitle}>STREAK JOURNEY</Text>
+          <Text style={styles.sectionCount}>{completedDays} GOALS THIS WEEK</Text>
+        </View>
+        <View style={styles.journeyCard}>
+          <View style={styles.journeyTopline}>
+            <View>
+              <Text style={styles.journeyOverline}>THIS WEEK</Text>
+              <Text style={styles.journeyTotal}>{weekTotal.toLocaleString()} <Text style={styles.journeyUnit}>steps</Text></Text>
+            </View>
+            <View style={styles.journeyStreakChip}><Text style={styles.journeyStreakText}>♨ {streak} DAY STREAK</Text></View>
+          </View>
+          <View style={styles.weekTrail}>
+            {week.map((day) => {
+              const reachedGoal = day.steps >= dailyGoal;
+              const intensity = Math.max(0.12, Math.min(day.steps / dailyGoal, 1));
+              const tone = getTrailTone(day.steps);
+              return (
+                <View key={day.date} style={styles.dayColumn}>
+                  <View style={styles.dayPillarTrack}>
+                    <View style={[styles.dayPillar, { backgroundColor: tone.color, height: `${Math.max(12, intensity * 100)}%` }]} />
+                  </View>
+                  <View style={[styles.dayMarker, { backgroundColor: tone.background, borderColor: tone.color }, day.today && styles.dayMarkerToday]}>
+                    <Text style={[styles.dayMarkerText, { color: tone.text }, reachedGoal && styles.dayMarkerTextComplete]}>{reachedGoal ? '✓' : day.label.slice(0, 1)}</Text>
+                  </View>
+                  <Text style={[styles.dayLabel, day.today && styles.dayLabelToday]}>{day.label}</Text>
+                </View>
+              );
+            })}
+          </View>
+          <Text style={styles.journeyHint}>Complete your daily quest to light the next trail marker.</Text>
+        </View>
+
         <Pressable
           accessibilityRole="button"
           onPress={toggleTracking}
@@ -394,6 +447,9 @@ export default function App() {
                   <Text style={styles.previewButtonText}>+{[250, 500, 1000][index]}</Text>
                 </Pressable>
               ))}
+            <Pressable onPress={() => setPreviewWeek((current) => !current)} style={styles.previewButton}>
+              <Text style={styles.previewButtonText}>{previewWeek ? 'Real' : 'Week'}</Text>
+            </Pressable>
             </View>
           </View>
         )}
@@ -497,6 +553,48 @@ function ConfettiBurst({ accent, progress }: { accent: string; progress: Animate
   );
 }
 
+function formatWeekday(date: string) {
+  const [year, month, day] = date.split('-').map(Number);
+  return new Date(year, month - 1, day).toLocaleDateString([], { weekday: 'short' });
+}
+
+function buildEmptyWeek(todaySteps: number) {
+  const today = new Date();
+  return Array.from({ length: 7 }, (_, index) => {
+    const date = new Date(today);
+    date.setDate(today.getDate() - (6 - index));
+    return {
+      date: date.toISOString().slice(0, 10),
+      label: date.toLocaleDateString([], { weekday: 'short' }),
+      steps: index === 6 ? todaySteps : 0,
+      today: index === 6,
+    };
+  });
+}
+
+function buildPreviewWeek() {
+  const sampleSteps = [0, 760, 2200, 4300, 6800, 8200, 3500];
+  const today = new Date();
+  return sampleSteps.map((steps, index) => {
+    const date = new Date(today);
+    date.setDate(today.getDate() - (6 - index));
+    return {
+      date: `preview-${index}`,
+      label: date.toLocaleDateString([], { weekday: 'short' }),
+      steps,
+      today: index === 6,
+    };
+  });
+}
+
+function getTrailTone(steps: number) {
+  if (steps === 0) return { background: '#26354B', color: '#4A5870', text: '#AAB5C5' };
+  if (steps < 1000) return { background: '#4A2831', color: '#EF6B75', text: '#FFD5D9' };
+  if (steps < 3000) return { background: '#4B4023', color: '#F5C451', text: '#FFF0B8' };
+  if (steps < 5000) return { background: '#3C315B', color: '#B38CFF', text: '#E6DBFF' };
+  return { background: '#294430', color: '#B4E846', text: '#172130' };
+}
+
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: '#0A0E17' },
   loadingScreen: { flex: 1, backgroundColor: '#0A0E17' },
@@ -585,6 +683,24 @@ const styles = StyleSheet.create({
   badgeStatus: { color: '#72829A', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 7, letterSpacing: 0.9, marginTop: 12 },
   badgeName: { color: '#D8E2F0', fontFamily: 'SpaceGrotesk_600SemiBold', fontSize: 9, lineHeight: 12, marginTop: 3, textAlign: 'center' },
   badgeNameLocked: { color: '#66748A' },
+  journeyCard: { backgroundColor: '#121D2C', borderColor: '#293A55', borderRadius: 22, borderWidth: 1, marginTop: 14, padding: 17 },
+  journeyTopline: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between' },
+  journeyOverline: { color: '#8795AA', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 9, letterSpacing: 1.1 },
+  journeyTotal: { color: '#F4F7FD', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 23, letterSpacing: -0.8, marginTop: 3 },
+  journeyUnit: { color: '#93A1B5', fontFamily: 'SpaceGrotesk_400Regular', fontSize: 12, letterSpacing: 0 },
+  journeyStreakChip: { backgroundColor: '#2C2520', borderColor: '#61452F', borderRadius: 99, borderWidth: 1, paddingHorizontal: 10, paddingVertical: 7 },
+  journeyStreakText: { color: '#FFBC6B', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 9, letterSpacing: 0.8 },
+  weekTrail: { alignItems: 'flex-end', flexDirection: 'row', height: 116, justifyContent: 'space-between', marginTop: 21 },
+  dayColumn: { alignItems: 'center', flex: 1, height: '100%', justifyContent: 'flex-end' },
+  dayPillarTrack: { backgroundColor: '#202D41', borderRadius: 99, height: 57, justifyContent: 'flex-end', overflow: 'hidden', width: 8 },
+  dayPillar: { backgroundColor: '#53647E', borderRadius: 99, width: '100%' },
+  dayMarker: { alignItems: 'center', backgroundColor: '#26354B', borderColor: '#40526D', borderRadius: 14, borderWidth: 1, height: 28, justifyContent: 'center', marginTop: 9, width: 28 },
+  dayMarkerToday: { borderColor: '#A994FF' },
+  dayMarkerText: { color: '#B3C0D2', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 9 },
+  dayMarkerTextComplete: { color: '#172130', fontSize: 13 },
+  dayLabel: { color: '#748298', fontFamily: 'SpaceGrotesk_600SemiBold', fontSize: 8, marginTop: 6 },
+  dayLabelToday: { color: '#D5C9FF' },
+  journeyHint: { color: '#7D8CA2', fontFamily: 'SpaceGrotesk_400Regular', fontSize: 10, lineHeight: 15, marginTop: 14, textAlign: 'center' },
   trackButton: { alignItems: 'center', backgroundColor: '#D8FF5E', borderRadius: 19, flexDirection: 'row', justifyContent: 'space-between', marginTop: 24, padding: 8 },
   trackButtonPressed: { opacity: 0.78, transform: [{ scale: 0.99 }] },
   buttonIconWrap: { alignItems: 'center', backgroundColor: '#B8DD3C', borderRadius: 13, height: 42, justifyContent: 'center', width: 42 },
@@ -595,8 +711,8 @@ const styles = StyleSheet.create({
   previewPanel: { backgroundColor: '#141D2B', borderColor: '#33445E', borderRadius: 18, borderStyle: 'dashed', borderWidth: 1, marginTop: 25, padding: 14 },
   previewTitle: { color: '#AF9CFF', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 9, letterSpacing: 1.1 },
   previewCopy: { color: '#93A1B6', fontFamily: 'SpaceGrotesk_400Regular', fontSize: 11, lineHeight: 16, marginTop: 5 },
-  previewActions: { flexDirection: 'row', gap: 7, marginTop: 12 },
-  previewButton: { alignItems: 'center', backgroundColor: '#26354C', borderRadius: 10, flex: 1, paddingVertical: 9 },
+  previewActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginTop: 12 },
+  previewButton: { alignItems: 'center', backgroundColor: '#26354C', borderRadius: 10, minWidth: '18%', paddingHorizontal: 8, paddingVertical: 9 },
   previewButtonText: { color: '#E6EAF4', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 10 },
   modalBackdrop: { alignItems: 'center', backgroundColor: 'rgba(3, 7, 14, 0.82)', flex: 1, justifyContent: 'center', padding: 23 },
   modalCard: { backgroundColor: '#172334', borderColor: '#344B6B', borderRadius: 30, borderWidth: 1, maxWidth: 430, overflow: 'hidden', padding: 25, width: '100%' },
