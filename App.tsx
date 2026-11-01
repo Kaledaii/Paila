@@ -6,6 +6,7 @@ import { NativeModules, PermissionsAndroid, Platform, Pressable, SafeAreaView, S
 const dailyGoal = 8000;
 
 type BackgroundStepSnapshot = {
+  activeSeconds: number;
   lastSyncedAt: number;
   steps: number;
 };
@@ -25,6 +26,7 @@ export default function App() {
   const [isPedometerAvailable, setIsPedometerAvailable] = useState<boolean | null>(null);
   const [isTracking, setIsTracking] = useState(false);
   const [dailySteps, setDailySteps] = useState(0);
+  const [activeSeconds, setActiveSeconds] = useState(0);
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const [trackingMessage, setTrackingMessage] = useState('Ready when you are.');
 
@@ -38,6 +40,7 @@ export default function App() {
       try {
         const snapshot = await stepTracking.getDailySteps();
         setDailySteps(snapshot.steps);
+        setActiveSeconds(snapshot.activeSeconds);
         setLastSyncedAt(snapshot.lastSyncedAt || null);
       } catch {
         setTrackingMessage('StepQuest could not read the background tracker.');
@@ -106,6 +109,7 @@ export default function App() {
 
   const progress = Math.min(Math.round((dailySteps / dailyGoal) * 100), 100);
   const distance = (dailySteps * 0.00075).toFixed(2);
+  const activeTime = formatActiveTime(activeSeconds);
   const lastSyncedLabel = lastSyncedAt
     ? new Date(lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     : 'Not synced yet';
@@ -163,8 +167,8 @@ export default function App() {
           <View style={styles.metricDivider} />
           <View style={styles.metricCard}>
             <Text style={styles.metricSymbol}>⚡</Text>
-            <Text style={styles.metricValue}>{Math.round(dailySteps / 110)} min</Text>
-            <Text style={styles.metricLabel}>Active time</Text>
+            <Text style={styles.metricValue}>{activeTime}</Text>
+            <Text style={styles.metricLabel}>Est. active time</Text>
           </View>
           <View style={styles.metricDivider} />
           <View style={styles.metricCard}>
@@ -250,3 +254,12 @@ const styles = StyleSheet.create({
   buttonArrow: { color: '#172130', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 23, marginRight: 10 },
   helperText: { color: '#8593A7', fontFamily: 'SpaceGrotesk_400Regular', fontSize: 12, lineHeight: 18, marginHorizontal: 6, marginTop: 15, textAlign: 'center' },
 });
+
+function formatActiveTime(activeSeconds: number) {
+  const totalMinutes = Math.floor(activeSeconds / 60);
+  if (totalMinutes < 60) {
+    return `${totalMinutes} min`;
+  }
+
+  return `${Math.floor(totalMinutes / 60)}h ${totalMinutes % 60}m`;
+}
