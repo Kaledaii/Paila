@@ -1,9 +1,9 @@
 import { SpaceGrotesk_400Regular, SpaceGrotesk_600SemiBold, SpaceGrotesk_700Bold, useFonts } from '@expo-google-fonts/space-grotesk';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useRef, useState } from 'react';
-import { Animated, Easing, Modal, NativeModules, PermissionsAndroid, Platform, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Animated, Easing, Modal, NativeModules, PermissionsAndroid, Platform, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
-const dailyGoal = 8000;
+const defaultDailyGoal = 8000;
 
 const rankTitles = [
   'First Step',
@@ -33,6 +33,10 @@ type BackgroundStepSnapshot = {
   questMask?: number;
   steps: number;
   streak?: number;
+  dailyGoal?: number;
+  profileName?: string;
+  avatar?: 'nova' | 'kai';
+  hasProfile?: boolean;
 };
 
 type DailyHistory = {
@@ -47,6 +51,7 @@ const stepTracking = NativeModules.StepTracking as {
   markWelcomeSeen: () => Promise<void>;
   start: () => Promise<void>;
   stop: () => Promise<void>;
+  saveProfile?: (name: string, dailyGoal: number, avatar: string) => Promise<void>;
 } | null;
 
 export default function App() {
@@ -62,15 +67,23 @@ export default function App() {
   const [dailyBonusXp, setDailyBonusXp] = useState(0);
   const [lifetimeXp, setLifetimeXp] = useState(0);
   const [streak, setStreak] = useState(0);
+  const [dailyGoal, setDailyGoal] = useState(defaultDailyGoal);
+  const [profileName, setProfileName] = useState('Explorer');
+  const [avatar, setAvatar] = useState<'nova' | 'kai'>('nova');
+  const [profileVisible, setProfileVisible] = useState(false);
+  const [settingsVisible, setSettingsVisible] = useState(false);
+  const [draftName, setDraftName] = useState('Explorer');
+  const [draftGoal, setDraftGoal] = useState(defaultDailyGoal);
+  const [draftAvatar, setDraftAvatar] = useState<'nova' | 'kai'>('nova');
   const [weeklyHistory, setWeeklyHistory] = useState<DailyHistory[]>([]);
-  const [previewSteps, setPreviewSteps] = useState<number | null>(null);
-  const [previewWeek, setPreviewWeek] = useState(false);
   const [guideVisible, setGuideVisible] = useState(false);
   const [celebrationIndex, setCelebrationIndex] = useState<number | null>(null);
+  const [badgeDetailIndex, setBadgeDetailIndex] = useState<number | null>(null);
   const overlayOpacity = useRef(new Animated.Value(0)).current;
   const modalScale = useRef(new Animated.Value(0.86)).current;
   const celebrationBurst = useRef(new Animated.Value(0)).current;
   const guideHandled = useRef(false);
+  const profileHandled = useRef(false);
   const celebrationPending = useRef(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const [trackingMessage, setTrackingMessage] = useState('Ready when you are.');
@@ -89,6 +102,13 @@ export default function App() {
         setDailyBonusXp(snapshot.dailyBonusXp ?? 0);
         setLifetimeXp(snapshot.lifetimeXp ?? snapshot.steps * 2);
         setStreak(snapshot.streak ?? 0);
+        // Older installed builds do not include profile fields. Do not let their
+        // missing data overwrite a choice the player has just made in this session.
+        if (snapshot.hasProfile !== undefined) {
+          setDailyGoal(snapshot.dailyGoal ?? defaultDailyGoal);
+          setProfileName(snapshot.profileName ?? 'Explorer');
+          setAvatar(snapshot.avatar === 'kai' ? 'kai' : 'nova');
+        }
         setLastSyncedAt(snapshot.lastSyncedAt || null);
 
         if (stepTracking.getWeeklyHistory) {
@@ -99,6 +119,14 @@ export default function App() {
         if (!snapshot.hasSeenWelcome && !guideHandled.current) {
           guideHandled.current = true;
           setGuideVisible(true);
+        }
+
+        if (snapshot.hasSeenWelcome && snapshot.hasProfile === false && !profileHandled.current) {
+          profileHandled.current = true;
+          setDraftName(snapshot.profileName ?? 'Explorer');
+          setDraftGoal(snapshot.dailyGoal ?? defaultDailyGoal);
+          setDraftAvatar(snapshot.avatar === 'kai' ? 'kai' : 'nova');
+          setProfileVisible(true);
         }
 
         const unlockedMask = snapshot.questMask ?? 0;
@@ -214,10 +242,28 @@ export default function App() {
     }
   };
 
-  const shownSteps = previewSteps ?? dailySteps;
-  const previewBonusXp = previewSteps === null ? dailyBonusXp : [1000, 3000, dailyGoal]
-    .filter((target) => previewSteps >= target)
-    .reduce((total, target) => total + ({ 1000: 250, 3000: 500, [dailyGoal]: 1000 }[target] ?? 0), 0);
+  const openProfile = () => {
+    setDraftName(profileName);
+    setDraftGoal(dailyGoal);
+    setDraftAvatar(avatar);
+    setProfileVisible(true);
+  };
+
+  const saveProfile = async () => {
+    const name = draftName.trim() || 'Explorer';
+    setProfileName(name);
+    setDailyGoal(draftGoal);
+    setAvatar(draftAvatar);
+    setProfileVisible(false);
+    try {
+      await stepTracking?.saveProfile?.(name, draftGoal, draftAvatar);
+    } catch {
+      setTrackingMessage('Your profile could not be saved yet.');
+    }
+  };
+
+  const shownSteps = dailySteps;
+  const previewBonusXp = dailyBonusXp;
   const progress = Math.min(Math.round((shownSteps / dailyGoal) * 100), 100);
   const distance = (shownSteps * 0.00075).toFixed(2);
   const activeTime = formatActiveTime(activeSeconds);
@@ -245,9 +291,18 @@ export default function App() {
     { accent: '#A994FF', badge: 'MOMENTUM', reward: 500, title: 'You found your rhythm!' },
     { accent: '#FFBE69', badge: 'DAILY LEGEND', reward: 1000, title: 'Daily quest complete!' },
   ][celebrationIndex];
-  const week = previewWeek
-    ? buildPreviewWeek()
-    : weeklyHistory.length === 7
+  const badgeDetails = [
+    { accent: '#C8FF50', icon: '✦', rarity: 'COMMON RELIC', target: 1000, title: 'First Trail', story: 'The first marker on every long road. Earned by taking your opening 1,000 steps.' },
+    { accent: '#A994FF', icon: '↯', rarity: 'RARE RELIC', target: 3000, title: 'Momentum', story: 'A sign that you found your rhythm and kept moving beyond the easy start.' },
+    { accent: '#FFBE69', icon: '♛', rarity: 'LEGENDARY RELIC', target: dailyGoal, title: 'Daily Legend', story: 'The summit seal. Earned by clearing every quest on your chosen daily trail.' },
+  ];
+  const selectedBadge = badgeDetailIndex === null ? null : badgeDetails[badgeDetailIndex];
+  const insight = shownSteps === 0
+    ? `${profileName}, your trail is waiting. Take the first few steps to wake it up.`
+    : shownSteps >= dailyGoal
+      ? `${profileName}, you cleared today’s summit. Your trail is glowing.`
+      : `${profileName} walked ${shownSteps.toLocaleString()} steps today — ${Math.max(dailyGoal - shownSteps, 0).toLocaleString()} steps to the summit.`;
+  const week = weeklyHistory.length === 7
     ? weeklyHistory.map((day, index) => ({ ...day, label: formatWeekday(day.date), today: index === 6 }))
     : buildEmptyWeek(shownSteps);
   const weekTotal = week.reduce((total, day) => total + day.steps, 0);
@@ -269,9 +324,12 @@ export default function App() {
             <Text style={styles.eyebrow}>THE QUEST CONTINUES</Text>
             <Text style={styles.brand}>StepQuest</Text>
           </View>
-          <View style={styles.levelBadge}>
-            <Text style={styles.levelBadgeOverline}>LEVEL</Text>
-            <Text style={styles.levelBadgeNumber}>{level}</Text>
+          <View style={styles.topActions}>
+            <Pressable onPress={() => setSettingsVisible(true)} style={styles.settingsButton}><Text style={styles.settingsGlyph}>⚙</Text></Pressable>
+            <Pressable onPress={openProfile} style={styles.levelBadge}>
+              <Text style={styles.levelBadgeOverline}>LEVEL</Text>
+              <Text style={styles.levelBadgeNumber}>{level}</Text>
+            </Pressable>
           </View>
         </View>
 
@@ -289,7 +347,11 @@ export default function App() {
 
           <View style={styles.progressTrack}>
             <View style={[styles.progressFill, { width: `${progress}%` }]} />
+            <View style={[styles.trailRunnerWrap, { left: `${Math.min(Math.max(progress, 4), 96)}%` }]}>
+              <TrailRunner avatar={avatar} />
+            </View>
           </View>
+          <View style={styles.trailLandmarks}><Text>⌂</Text><Text>⌁</Text><Text>▲</Text></View>
           <View style={styles.progressDetails}>
             <Text style={styles.progressPercent}>{progress}% COMPLETE</Text>
             <Text style={styles.remainingSteps}>{Math.max(dailyGoal - shownSteps, 0).toLocaleString()} LEFT</Text>
@@ -314,9 +376,14 @@ export default function App() {
           <Text style={styles.syncText}>LAST SYNC {lastSyncedLabel.toUpperCase()}</Text>
         </View>
 
+        <View style={styles.insightCard}>
+          <View style={styles.insightOrb}><Text style={styles.insightOrbText}>⌁</Text></View>
+          <View style={styles.insightCopy}><Text style={styles.insightOverline}>TRAIL WHISPER</Text><Text style={styles.insightText}>{insight}</Text></View>
+        </View>
+
         <View style={styles.levelCard}>
           <View style={styles.levelCardTop}>
-            <View style={styles.levelEmblem}><Text style={styles.levelEmblemText}>✦</Text></View>
+          <View style={styles.levelEmblem}><Text style={styles.levelEmblemText}>▲</Text></View>
             <View style={styles.levelCopy}>
               <Text style={styles.levelOverline}>EXPLORER RANK</Text>
               <Text style={styles.levelTitle}>Level {level} <Text style={styles.levelTitleMuted}>• {rankTitle}</Text></Text>
@@ -384,9 +451,9 @@ export default function App() {
           <Text style={styles.sectionCount}>COLLECTIBLE BADGES</Text>
         </View>
         <View style={styles.badgeCabinet}>
-          <QuestBadge accent="#C8FF50" icon="✦" title="First trail" unlocked={shownSteps >= 1000} />
-          <QuestBadge accent="#A994FF" icon="↯" title="Momentum" unlocked={shownSteps >= 3000} />
-          <QuestBadge accent="#FFBE69" icon="♛" title="Daily legend" unlocked={shownSteps >= dailyGoal} />
+          <QuestBadge accent="#C8FF50" icon="✦" title="First trail" unlocked={shownSteps >= 1000} onPress={() => setBadgeDetailIndex(0)} />
+          <QuestBadge accent="#A994FF" icon="↯" title="Momentum" unlocked={shownSteps >= 3000} onPress={() => setBadgeDetailIndex(1)} />
+          <QuestBadge accent="#FFBE69" icon="♛" title="Daily legend" unlocked={shownSteps >= dailyGoal} onPress={() => setBadgeDetailIndex(2)} />
         </View>
 
         <View style={styles.sectionHeading}>
@@ -436,23 +503,6 @@ export default function App() {
 
         <Text style={styles.helperText}>{trackingMessage}</Text>
 
-        {__DEV__ && (
-          <View style={styles.previewPanel}>
-            <Text style={styles.previewTitle}>DESIGN PREVIEW · NOT IN RELEASE</Text>
-            <Text style={styles.previewCopy}>Preview the quest moments without changing your real steps or XP.</Text>
-            <View style={styles.previewActions}>
-              <Pressable onPress={() => setGuideVisible(true)} style={styles.previewButton}><Text style={styles.previewButtonText}>Intro</Text></Pressable>
-              {[0, 1, 2].map((index) => (
-                <Pressable key={index} onPress={() => { setPreviewSteps([1000, 3000, dailyGoal][index]); celebrationPending.current = true; setCelebrationIndex(index); }} style={styles.previewButton}>
-                  <Text style={styles.previewButtonText}>+{[250, 500, 1000][index]}</Text>
-                </Pressable>
-              ))}
-            <Pressable onPress={() => setPreviewWeek((current) => !current)} style={styles.previewButton}>
-              <Text style={styles.previewButtonText}>{previewWeek ? 'Real' : 'Week'}</Text>
-            </Pressable>
-            </View>
-          </View>
-        )}
       </ScrollView>
 
       <Modal transparent visible={guideVisible} animationType="none" onRequestClose={dismissGuide}>
@@ -499,13 +549,67 @@ export default function App() {
           </Animated.View>
         </Animated.View>
       </Modal>
+
+      <Modal transparent visible={profileVisible} animationType="fade" onRequestClose={() => setProfileVisible(false)}>
+        <View style={styles.modalBackdrop}>
+          <View style={styles.profileStudio}>
+            <Text style={styles.modalOverline}>PROFILE STUDIO</Text>
+            <Text style={styles.modalTitle}>Choose your trail guide.</Text>
+            <Text style={styles.modalDescription}>Your guide travels with you across every daily quest.</Text>
+            <Text style={styles.fieldLabel}>ADVENTURER NAME</Text>
+            <TextInput value={draftName} onChangeText={setDraftName} maxLength={18} placeholder="Explorer" placeholderTextColor="#728198" style={styles.nameInput} />
+            <View style={styles.avatarChoices}>
+              <Pressable onPress={() => setDraftAvatar('nova')} style={[styles.avatarChoice, draftAvatar === 'nova' && styles.avatarChoiceSelected]}><TrailRunner avatar="nova" large /><Text style={styles.avatarName}>NOVA</Text><Text style={styles.avatarTag}>ICE RUNNER</Text></Pressable>
+              <Pressable onPress={() => setDraftAvatar('kai')} style={[styles.avatarChoice, draftAvatar === 'kai' && styles.avatarChoiceSelected]}><TrailRunner avatar="kai" large /><Text style={styles.avatarName}>KAI</Text><Text style={styles.avatarTag}>EMBER RUNNER</Text></Pressable>
+            </View>
+            <Text style={styles.fieldLabel}>DAILY SUMMIT</Text>
+            <View style={styles.goalChoices}>{[5000, 8000, 10000].map((goal) => <Pressable key={goal} onPress={() => setDraftGoal(goal)} style={[styles.goalChoice, draftGoal === goal && styles.goalChoiceSelected]}><Text style={[styles.goalChoiceText, draftGoal === goal && styles.goalChoiceTextSelected]}>{goal / 1000}K</Text></Pressable>)}</View>
+            <Pressable onPress={saveProfile} style={styles.modalButton}><Text style={styles.modalButtonText}>Save my trail</Text><Text style={styles.modalButtonArrow}>→</Text></Pressable>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal transparent visible={settingsVisible} animationType="fade" onRequestClose={() => setSettingsVisible(false)}>
+        <View style={styles.modalBackdrop}>
+          <View style={styles.settingsPanel}>
+            <Text style={styles.modalOverline}>TRAIL SETTINGS</Text>
+            <Text style={styles.modalTitle}>Keep your journey true.</Text>
+            <View style={styles.settingRow}><View><Text style={styles.settingTitle}>Step tracking</Text><Text style={styles.settingDescription}>{isTracking ? 'Active in the background' : 'Currently paused'}</Text></View><View style={[styles.settingPill, isTracking && styles.settingPillActive]}><Text style={styles.settingPillText}>{isTracking ? 'ACTIVE' : 'PAUSED'}</Text></View></View>
+            <View style={styles.settingRow}><View><Text style={styles.settingTitle}>Tracking notification</Text><Text style={styles.settingDescription}>Shows while StepQuest counts in background.</Text></View><Text style={styles.settingCheck}>✓</Text></View>
+            <Pressable onPress={() => { setSettingsVisible(false); openProfile(); }} style={styles.settingsAction}><Text style={styles.settingsActionText}>Edit profile & daily summit</Text><Text style={styles.settingsActionArrow}>›</Text></Pressable>
+            <Pressable onPress={() => { setSettingsVisible(false); toggleTracking(); }} style={styles.settingsAction}><Text style={styles.settingsActionText}>{isTracking ? 'Pause background tracking' : 'Resume background tracking'}</Text><Text style={styles.settingsActionArrow}>›</Text></Pressable>
+            <Text style={styles.settingsFootnote}>StepQuest keeps movement data on this phone.</Text>
+            <Pressable onPress={() => setSettingsVisible(false)} style={styles.modalButton}><Text style={styles.modalButtonText}>Back to my trail</Text><Text style={styles.modalButtonArrow}>→</Text></Pressable>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal transparent visible={selectedBadge !== null} animationType="fade" onRequestClose={() => setBadgeDetailIndex(null)}>
+        <View style={styles.modalBackdrop}>
+          <View style={styles.badgeDetailCard}>
+            <View style={[styles.badgeDetailMedallion, { borderColor: selectedBadge?.accent }]}><Text style={styles.badgeDetailIcon}>{selectedBadge?.icon}</Text></View>
+            <Text style={[styles.modalOverline, { color: selectedBadge?.accent }]}>{selectedBadge?.rarity}</Text>
+            <Text style={styles.modalTitle}>{selectedBadge?.title}</Text>
+            <Text style={styles.modalDescription}>{selectedBadge?.story}</Text>
+            <View style={styles.badgeDetailProgress}><View style={[styles.badgeDetailFill, { backgroundColor: selectedBadge?.accent, width: `${Math.min(Math.round((shownSteps / (selectedBadge?.target ?? 1)) * 100), 100)}%` }]} /></View>
+            <Text style={styles.badgeDetailStatus}>{shownSteps >= (selectedBadge?.target ?? 0) ? 'EARNED TODAY' : `${shownSteps.toLocaleString()} / ${selectedBadge?.target.toLocaleString()} STEPS`}</Text>
+            <Pressable onPress={() => setBadgeDetailIndex(null)} style={styles.modalButton}><Text style={styles.modalButtonText}>Back to my trail</Text><Text style={styles.modalButtonArrow}>→</Text></Pressable>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
 
-function QuestBadge({ accent, icon, title, unlocked }: { accent: string; icon: string; title: string; unlocked: boolean }) {
+function TrailRunner({ avatar, large = false }: { avatar: 'nova' | 'kai'; large?: boolean }) {
+  const colors = avatar === 'nova' ? { skin: '#C88971', top: '#A994FF', shorts: '#33265A', hair: '#252037' } : { skin: '#A96F50', top: '#C8FF50', shorts: '#254534', hair: '#1B2028' };
+  const size = large ? 1.7 : 1;
+  return <View style={[styles.runner, { transform: [{ scale: size }] }]}><View style={[styles.runnerHead, { backgroundColor: colors.skin }]} /><View style={[styles.runnerHair, { backgroundColor: colors.hair }]} /><View style={[styles.runnerTorso, { backgroundColor: colors.top }]} /><View style={[styles.runnerArm, { backgroundColor: colors.skin }]} /><View style={[styles.runnerLeg, styles.runnerLegBack, { backgroundColor: colors.shorts }]} /><View style={[styles.runnerLeg, { backgroundColor: colors.shorts }]} /></View>;
+}
+
+function QuestBadge({ accent, icon, title, unlocked, onPress }: { accent: string; icon: string; title: string; unlocked: boolean; onPress: () => void }) {
   return (
-    <View style={styles.badgeSlot}>
+    <Pressable onPress={onPress} style={styles.badgeSlot}>
       <View style={[styles.badgeMedallion, { borderColor: unlocked ? accent : '#40516C' }]}>
         <View style={[styles.badgeMedallionInner, { backgroundColor: unlocked ? accent : '#202D40' }]}>
           <View style={[styles.badgeCrest, { borderColor: unlocked ? 'rgba(18,30,45,0.32)' : '#53647D' }]}>
@@ -516,7 +620,7 @@ function QuestBadge({ accent, icon, title, unlocked }: { accent: string; icon: s
       </View>
       <Text style={[styles.badgeStatus, unlocked && { color: accent }]}>{unlocked ? 'EARNED' : 'SEALED'}</Text>
       <Text numberOfLines={2} style={[styles.badgeName, !unlocked && styles.badgeNameLocked]}>{title}</Text>
-    </View>
+    </Pressable>
   );
 }
 
@@ -572,21 +676,6 @@ function buildEmptyWeek(todaySteps: number) {
   });
 }
 
-function buildPreviewWeek() {
-  const sampleSteps = [0, 760, 2200, 4300, 6800, 8200, 3500];
-  const today = new Date();
-  return sampleSteps.map((steps, index) => {
-    const date = new Date(today);
-    date.setDate(today.getDate() - (6 - index));
-    return {
-      date: `preview-${index}`,
-      label: date.toLocaleDateString([], { weekday: 'short' }),
-      steps,
-      today: index === 6,
-    };
-  });
-}
-
 function getTrailTone(steps: number) {
   if (steps === 0) return { background: '#26354B', color: '#4A5870', text: '#AAB5C5' };
   if (steps < 1000) return { background: '#4A2831', color: '#EF6B75', text: '#FFD5D9' };
@@ -600,6 +689,9 @@ const styles = StyleSheet.create({
   loadingScreen: { flex: 1, backgroundColor: '#0A0E17' },
   content: { padding: 20, paddingBottom: 38 },
   topBar: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between', marginBottom: 28, marginTop: 10 },
+  topActions: { alignItems: 'center', flexDirection: 'row', gap: 9 },
+  settingsButton: { alignItems: 'center', backgroundColor: '#151E2C', borderColor: '#2D3E57', borderRadius: 15, borderWidth: 1, height: 42, justifyContent: 'center', width: 42 },
+  settingsGlyph: { color: '#B9C5D5', fontSize: 18 },
   eyebrow: { color: '#8290A8', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 10, letterSpacing: 1.5 },
   brand: { color: '#F7F9FF', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 31, letterSpacing: -1.4, marginTop: 3 },
   levelBadge: { alignItems: 'center', backgroundColor: '#1A2638', borderColor: '#354862', borderRadius: 15, borderWidth: 1, height: 48, justifyContent: 'center', width: 52 },
@@ -615,8 +707,10 @@ const styles = StyleSheet.create({
   stepNumber: { color: '#F7F9FF', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 58, letterSpacing: -4 },
   stepUnit: { color: '#A9B4C7', fontFamily: 'SpaceGrotesk_600SemiBold', fontSize: 16, marginLeft: 10 },
   goalCopy: { color: '#98A7BB', fontFamily: 'SpaceGrotesk_400Regular', fontSize: 14, marginTop: 4 },
-  progressTrack: { backgroundColor: '#2C3C54', borderRadius: 99, height: 10, marginTop: 27, overflow: 'hidden' },
+  progressTrack: { backgroundColor: '#2C3C54', borderRadius: 99, height: 10, marginTop: 34, overflow: 'visible' },
   progressFill: { backgroundColor: '#D8FF5E', borderRadius: 99, height: '100%' },
+  trailRunnerWrap: { bottom: 8, marginLeft: -9, position: 'absolute', zIndex: 3 },
+  trailLandmarks: { color: '#7F8EA4', flexDirection: 'row', fontSize: 11, justifyContent: 'space-between', marginTop: 5, paddingHorizontal: 3 },
   progressDetails: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 10 },
   progressPercent: { color: '#F7F9FF', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 11, letterSpacing: 0.7 },
   remainingSteps: { color: '#98A7BB', fontFamily: 'SpaceGrotesk_600SemiBold', fontSize: 11, letterSpacing: 0.5 },
@@ -630,6 +724,12 @@ const styles = StyleSheet.create({
   statusDotActive: { backgroundColor: '#68E38C' },
   statusText: { color: '#8492A7', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 10, letterSpacing: 1.1 },
   syncText: { color: '#66758C', fontFamily: 'SpaceGrotesk_600SemiBold', fontSize: 9, letterSpacing: 0.6, marginLeft: 'auto' },
+  insightCard: { alignItems: 'center', backgroundColor: '#172235', borderColor: '#2A3D5A', borderRadius: 17, borderWidth: 1, flexDirection: 'row', marginBottom: 14, padding: 13 },
+  insightOrb: { alignItems: 'center', backgroundColor: '#30295A', borderRadius: 13, height: 35, justifyContent: 'center', width: 35 },
+  insightOrbText: { color: '#C9B8FF', fontSize: 17 },
+  insightCopy: { flex: 1, marginLeft: 10 },
+  insightOverline: { color: '#A994FF', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 8, letterSpacing: 1.1 },
+  insightText: { color: '#CFD8E5', fontFamily: 'SpaceGrotesk_400Regular', fontSize: 11, lineHeight: 16, marginTop: 3 },
   levelCard: { backgroundColor: '#111B29', borderColor: '#253650', borderRadius: 22, borderWidth: 1, marginBottom: 14, padding: 16 },
   levelCardTop: { alignItems: 'center', flexDirection: 'row' },
   levelEmblem: { alignItems: 'center', backgroundColor: '#5B55D9', borderRadius: 12, height: 39, justifyContent: 'center', width: 39 },
@@ -708,14 +808,46 @@ const styles = StyleSheet.create({
   trackButtonText: { color: '#172130', flex: 1, fontFamily: 'SpaceGrotesk_700Bold', fontSize: 15, marginLeft: 12 },
   buttonArrow: { color: '#172130', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 23, marginRight: 10 },
   helperText: { color: '#8593A7', fontFamily: 'SpaceGrotesk_400Regular', fontSize: 12, lineHeight: 18, marginHorizontal: 6, marginTop: 15, textAlign: 'center' },
-  previewPanel: { backgroundColor: '#141D2B', borderColor: '#33445E', borderRadius: 18, borderStyle: 'dashed', borderWidth: 1, marginTop: 25, padding: 14 },
-  previewTitle: { color: '#AF9CFF', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 9, letterSpacing: 1.1 },
-  previewCopy: { color: '#93A1B6', fontFamily: 'SpaceGrotesk_400Regular', fontSize: 11, lineHeight: 16, marginTop: 5 },
-  previewActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginTop: 12 },
-  previewButton: { alignItems: 'center', backgroundColor: '#26354C', borderRadius: 10, minWidth: '18%', paddingHorizontal: 8, paddingVertical: 9 },
-  previewButtonText: { color: '#E6EAF4', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 10 },
   modalBackdrop: { alignItems: 'center', backgroundColor: 'rgba(3, 7, 14, 0.82)', flex: 1, justifyContent: 'center', padding: 23 },
   modalCard: { backgroundColor: '#172334', borderColor: '#344B6B', borderRadius: 30, borderWidth: 1, maxWidth: 430, overflow: 'hidden', padding: 25, width: '100%' },
+  profileStudio: { backgroundColor: '#172334', borderColor: '#344B6B', borderRadius: 30, borderWidth: 1, maxWidth: 430, padding: 25, width: '100%' },
+  settingsPanel: { backgroundColor: '#172334', borderColor: '#344B6B', borderRadius: 30, borderWidth: 1, maxWidth: 430, padding: 25, width: '100%' },
+  settingRow: { alignItems: 'center', borderBottomColor: '#2A3B54', borderBottomWidth: 1, flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 16 },
+  settingTitle: { color: '#F3F6FD', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 13 },
+  settingDescription: { color: '#8E9CB1', fontFamily: 'SpaceGrotesk_400Regular', fontSize: 10, marginTop: 4, maxWidth: 215 },
+  settingPill: { backgroundColor: '#36313A', borderRadius: 99, paddingHorizontal: 8, paddingVertical: 5 },
+  settingPillActive: { backgroundColor: '#294430' },
+  settingPillText: { color: '#D9E3EF', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 8, letterSpacing: 0.7 },
+  settingCheck: { color: '#B4E846', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 18 },
+  settingsAction: { alignItems: 'center', backgroundColor: '#111B29', borderRadius: 13, flexDirection: 'row', justifyContent: 'space-between', marginTop: 12, paddingHorizontal: 14, paddingVertical: 14 },
+  settingsActionText: { color: '#DDE5F0', fontFamily: 'SpaceGrotesk_600SemiBold', fontSize: 12 },
+  settingsActionArrow: { color: '#B4E846', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 24 },
+  settingsFootnote: { color: '#718097', fontFamily: 'SpaceGrotesk_400Regular', fontSize: 10, lineHeight: 15, marginTop: 15, textAlign: 'center' },
+  badgeDetailCard: { alignItems: 'center', backgroundColor: '#172334', borderColor: '#344B6B', borderRadius: 30, borderWidth: 1, maxWidth: 400, padding: 26, width: '100%' },
+  badgeDetailMedallion: { alignItems: 'center', backgroundColor: '#111B29', borderRadius: 48, borderWidth: 2, height: 96, justifyContent: 'center', marginBottom: 18, width: 96 },
+  badgeDetailIcon: { color: '#F7F9FF', fontSize: 42 },
+  badgeDetailProgress: { backgroundColor: '#2B3B54', borderRadius: 99, height: 8, marginTop: 22, overflow: 'hidden', width: '100%' },
+  badgeDetailFill: { borderRadius: 99, height: '100%' },
+  badgeDetailStatus: { color: '#A8B5C7', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 10, letterSpacing: 1, marginTop: 9 },
+  fieldLabel: { color: '#8594A9', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 9, letterSpacing: 1.2, marginTop: 20 },
+  nameInput: { backgroundColor: '#111B29', borderColor: '#32445F', borderRadius: 13, borderWidth: 1, color: '#F5F8FF', fontFamily: 'SpaceGrotesk_600SemiBold', fontSize: 15, marginTop: 8, paddingHorizontal: 14, paddingVertical: 11 },
+  avatarChoices: { flexDirection: 'row', gap: 10, marginTop: 11 },
+  avatarChoice: { alignItems: 'center', backgroundColor: '#111B29', borderColor: '#2F4059', borderRadius: 17, borderWidth: 1, flex: 1, height: 125, justifyContent: 'flex-end', overflow: 'hidden', paddingBottom: 11 },
+  avatarChoiceSelected: { borderColor: '#D8FF5E', borderWidth: 2 },
+  avatarName: { color: '#F4F7FE', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 12, letterSpacing: 0.8, marginTop: 8 },
+  avatarTag: { color: '#91A0B6', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 8, letterSpacing: 0.8, marginTop: 2 },
+  goalChoices: { flexDirection: 'row', gap: 9, marginTop: 9 },
+  goalChoice: { alignItems: 'center', backgroundColor: '#111B29', borderColor: '#32445F', borderRadius: 12, borderWidth: 1, flex: 1, paddingVertical: 12 },
+  goalChoiceSelected: { backgroundColor: '#2D442B', borderColor: '#B4E846' },
+  goalChoiceText: { color: '#B8C4D4', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 13 },
+  goalChoiceTextSelected: { color: '#D8FF5E' },
+  runner: { height: 28, position: 'relative', width: 18 },
+  runnerHead: { borderRadius: 5, height: 9, left: 6, position: 'absolute', top: 0, width: 8 },
+  runnerHair: { borderTopLeftRadius: 5, borderTopRightRadius: 5, height: 4, left: 6, position: 'absolute', top: 0, width: 8 },
+  runnerTorso: { borderRadius: 4, height: 11, left: 5, position: 'absolute', top: 9, transform: [{ rotate: '7deg' }], width: 9 },
+  runnerArm: { borderRadius: 3, height: 10, left: 12, position: 'absolute', top: 10, transform: [{ rotate: '-35deg' }], width: 3 },
+  runnerLeg: { borderRadius: 3, height: 12, left: 9, position: 'absolute', top: 18, transform: [{ rotate: '29deg' }], width: 4 },
+  runnerLegBack: { left: 6, transform: [{ rotate: '-28deg' }] },
   celebrationCard: { alignItems: 'center', paddingBottom: 24, paddingTop: 34 },
   confettiLayer: { height: 180, left: '50%', marginLeft: -4, overflow: 'visible', position: 'absolute', top: 94, width: 8 },
   confettiPiece: { borderRadius: 3, height: 9, position: 'absolute', width: 6 },
