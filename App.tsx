@@ -26,6 +26,9 @@ const rankTitles = [
 type BackgroundStepSnapshot = {
   activeSeconds: number;
   dailyBonusXp?: number;
+  challengeBonusXp?: number;
+  challengeMask?: number;
+  challengeCelebrationMask?: number;
   celebrationMask?: number;
   hasSeenWelcome?: boolean;
   lastSyncedAt: number;
@@ -49,6 +52,7 @@ const stepTracking = NativeModules.StepTracking as {
   getWeeklyHistory?: () => Promise<DailyHistory[]>;
   markCelebrationSeen: (questIndex: number) => Promise<void>;
   markWelcomeSeen: () => Promise<void>;
+  markChallengeCelebrationSeen?: (challengeIndex: number) => Promise<void>;
   start: () => Promise<void>;
   stop: () => Promise<void>;
   saveProfile?: (name: string, dailyGoal: number, avatar: string) => Promise<void>;
@@ -65,6 +69,7 @@ export default function App() {
   const [dailySteps, setDailySteps] = useState(0);
   const [activeSeconds, setActiveSeconds] = useState(0);
   const [dailyBonusXp, setDailyBonusXp] = useState(0);
+  const [challengeBonusXp, setChallengeBonusXp] = useState(0);
   const [lifetimeXp, setLifetimeXp] = useState(0);
   const [streak, setStreak] = useState(0);
   const [dailyGoal, setDailyGoal] = useState(defaultDailyGoal);
@@ -79,6 +84,7 @@ export default function App() {
   const [guideVisible, setGuideVisible] = useState(false);
   const [celebrationIndex, setCelebrationIndex] = useState<number | null>(null);
   const [badgeDetailIndex, setBadgeDetailIndex] = useState<number | null>(null);
+  const [challengeRewardIndex, setChallengeRewardIndex] = useState<number | null>(null);
   const overlayOpacity = useRef(new Animated.Value(0)).current;
   const modalScale = useRef(new Animated.Value(0.86)).current;
   const celebrationBurst = useRef(new Animated.Value(0)).current;
@@ -100,6 +106,7 @@ export default function App() {
         setDailySteps(snapshot.steps);
         setActiveSeconds(snapshot.activeSeconds);
         setDailyBonusXp(snapshot.dailyBonusXp ?? 0);
+        setChallengeBonusXp(snapshot.challengeBonusXp ?? 0);
         setLifetimeXp(snapshot.lifetimeXp ?? snapshot.steps * 2);
         setStreak(snapshot.streak ?? 0);
         // Older installed builds do not include profile fields. Do not let their
@@ -138,6 +145,16 @@ export default function App() {
           celebrationPending.current = true;
           setCelebrationIndex(uncelebratedQuest);
         }
+
+        const unlockedChallenges = snapshot.challengeMask ?? 0;
+        const celebratedChallenges = snapshot.challengeCelebrationMask ?? unlockedChallenges;
+        const uncelebratedChallenge = [0, 1, 2].find(
+          (index) => (unlockedChallenges & (1 << index)) !== 0 && (celebratedChallenges & (1 << index)) === 0,
+        );
+        if (uncelebratedChallenge !== undefined && !celebrationPending.current) {
+          celebrationPending.current = true;
+          setChallengeRewardIndex(uncelebratedChallenge);
+        }
       } catch {
         setTrackingMessage('StepQuest could not read the background tracker.');
       }
@@ -173,7 +190,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!guideVisible && celebrationIndex === null) {
+    if (!guideVisible && celebrationIndex === null && challengeRewardIndex === null) {
       return;
     }
 
@@ -184,10 +201,10 @@ export default function App() {
       Animated.timing(overlayOpacity, { duration: 220, easing: Easing.out(Easing.quad), toValue: 1, useNativeDriver: true }),
       Animated.spring(modalScale, { damping: 14, stiffness: 190, toValue: 1, useNativeDriver: true }),
     ]).start();
-    if (celebrationIndex !== null) {
+    if (celebrationIndex !== null || challengeRewardIndex !== null) {
       Animated.timing(celebrationBurst, { duration: 1550, easing: Easing.out(Easing.cubic), toValue: 1, useNativeDriver: true }).start();
     }
-  }, [celebrationBurst, celebrationIndex, guideVisible, modalScale, overlayOpacity]);
+  }, [celebrationBurst, celebrationIndex, challengeRewardIndex, guideVisible, modalScale, overlayOpacity]);
 
   const toggleTracking = async () => {
     if (!stepTracking) {
@@ -242,6 +259,15 @@ export default function App() {
     }
   };
 
+  const dismissChallengeReward = async () => {
+    const completedChallenge = challengeRewardIndex;
+    setChallengeRewardIndex(null);
+    celebrationPending.current = false;
+    if (completedChallenge !== null) {
+      await stepTracking?.markChallengeCelebrationSeen?.(completedChallenge);
+    }
+  };
+
   const openProfile = () => {
     setDraftName(profileName);
     setDraftGoal(dailyGoal);
@@ -263,7 +289,7 @@ export default function App() {
   };
 
   const shownSteps = dailySteps;
-  const previewBonusXp = dailyBonusXp;
+  const previewBonusXp = dailyBonusXp + challengeBonusXp;
   const progress = Math.min(Math.round((shownSteps / dailyGoal) * 100), 100);
   const distance = (shownSteps * 0.00075).toFixed(2);
   const activeTime = formatActiveTime(activeSeconds);
@@ -302,6 +328,18 @@ export default function App() {
     : shownSteps >= dailyGoal
       ? `${profileName}, you cleared today’s summit. Your trail is glowing.`
       : `${profileName} walked ${shownSteps.toLocaleString()} steps today — ${Math.max(dailyGoal - shownSteps, 0).toLocaleString()} steps to the summit.`;
+  const expeditionStops = [
+    { name: 'Moss Camp', step: 0, icon: '⌂' },
+    { name: 'Moon Bridge', step: Math.round(dailyGoal * 0.3), icon: '☾' },
+    { name: 'Ridge Gate', step: Math.round(dailyGoal * 0.65), icon: '◇' },
+    { name: 'Kora Summit', step: dailyGoal, icon: '▲' },
+  ];
+  const reachedStops = expeditionStops.filter((stop) => shownSteps >= stop.step).length;
+  const now = new Date();
+  const challenges = getDailyChallenges(dailyGoal, shownSteps, activeSeconds, now);
+  const tomorrowChallengeSet = getDailyChallenges(dailyGoal, 0, 0, new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1));
+  const challengeReward = challengeRewardIndex === null ? null : challenges[challengeRewardIndex];
+  const challengeMoment = challengeReward ? getChallengeMoment(challengeReward.code) : null;
   const week = weeklyHistory.length === 7
     ? weeklyHistory.map((day, index) => ({ ...day, label: formatWeekday(day.date), today: index === 6 }))
     : buildEmptyWeek(shownSteps);
@@ -377,8 +415,51 @@ export default function App() {
         </View>
 
         <View style={styles.insightCard}>
-          <View style={styles.insightOrb}><Text style={styles.insightOrbText}>⌁</Text></View>
+          <View style={styles.insightOrb}><Text style={styles.insightOrbText}>◎</Text></View>
           <View style={styles.insightCopy}><Text style={styles.insightOverline}>TRAIL WHISPER</Text><Text style={styles.insightText}>{insight}</Text></View>
+        </View>
+
+        <View style={styles.sectionHeading}>
+          <Text style={styles.sectionTitle}>TODAY’S EXPEDITION</Text>
+          <Text style={styles.sectionCount}>KORA VALLEY</Text>
+        </View>
+        <View style={styles.expeditionMap}>
+          <View style={styles.mapGlowOne} /><View style={styles.mapGlowTwo} />
+          <View style={styles.mapHeader}><View><Text style={styles.mapOverline}>TRAIL 01 · DAILY CROSSING</Text><Text style={styles.mapTitle}>Kora Valley</Text></View><View style={styles.mapProgressChip}><Text style={styles.mapProgressText}>{reachedStops}/{expeditionStops.length} SITES</Text></View></View>
+          <View style={styles.mapRoute}>
+            <View style={styles.mapRouteBase} />
+            <View style={[styles.mapRouteFill, { width: `${progress}%` }]} />
+            {expeditionStops.map((stop) => {
+              const reached = shownSteps >= stop.step;
+              const position = (stop.step / dailyGoal) * 100;
+              return <View key={stop.name} style={[styles.mapStopWrap, { left: `${position}%` }]}><View style={[styles.mapStop, reached && styles.mapStopReached]}><Text style={[styles.mapStopIcon, reached && styles.mapStopIconReached]}>{stop.icon}</Text></View><Text style={[styles.mapStopLabel, reached && styles.mapStopLabelReached]}>{stop.name}</Text></View>;
+            })}
+            <View style={[styles.mapRunner, { left: `${Math.min(Math.max(progress, 3), 96)}%` }]}><TrailRunner avatar={avatar} /></View>
+          </View>
+          <View style={styles.mapFooter}><Text style={styles.mapFooterText}>{shownSteps >= dailyGoal ? 'Summit reached — the Kora beacon is lit.' : `Next landmark: ${expeditionStops.find((stop) => stop.step > shownSteps)?.name ?? 'Kora Summit'}`}</Text><Text style={styles.mapFooterDistance}>{distance} KM</Text></View>
+        </View>
+
+        <View style={styles.sectionHeading}>
+          <Text style={styles.sectionTitle}>CHALLENGE BOARD</Text>
+          <Text style={styles.sectionCount}>3 OPEN TODAY</Text>
+        </View>
+        <View style={styles.challengeBoard}>
+          {challenges.map((challenge) => {
+            const completed = challenge.current >= challenge.target;
+            const percent = Math.min(Math.round((challenge.current / challenge.target) * 100), 100);
+            return <View key={challenge.code} style={styles.challengeCard}>
+              <View style={[styles.challengeRail, { backgroundColor: challenge.accent }]} />
+              <View style={styles.challengeHeader}><Text style={[styles.challengeCode, { color: challenge.accent }]}>{challenge.code}</Text><Text style={styles.challengeReward}>+{challenge.reward} XP</Text></View>
+              <Text style={styles.challengeTitle}>{challenge.title}</Text><Text style={styles.challengeStory}>{challenge.story}</Text>
+              <View style={styles.challengeProgressLine}><View style={[styles.challengeProgressFill, { backgroundColor: challenge.accent, width: `${percent}%` }]} /></View>
+              <View style={styles.challengeBottom}><Text style={styles.challengeMetric}>{formatChallengeValue(challenge.current, challenge.label)} <Text style={styles.challengeMetricMuted}>/ {formatChallengeValue(challenge.target, challenge.label)}</Text></Text><Text style={[styles.challengeState, completed && { color: challenge.accent }]}>{completed ? 'CLEARED' : `${percent}%`}</Text></View>
+            </View>;
+          })}
+        </View>
+        <View style={styles.tomorrowTrail}>
+          <View style={styles.tomorrowOrb}><Text style={styles.tomorrowOrbText}>◌</Text></View>
+          <View style={styles.tomorrowCopy}><Text style={styles.tomorrowOverline}>TOMORROW’S TRAIL</Text><Text style={styles.tomorrowTitle}>{tomorrowChallengeSet.map((challenge) => challenge.title).join(' · ')}</Text></View>
+          <Text style={styles.tomorrowArrow}>›</Text>
         </View>
 
         <View style={styles.levelCard}>
@@ -597,6 +678,19 @@ export default function App() {
           </View>
         </View>
       </Modal>
+
+      <Modal transparent visible={!guideVisible && celebrationIndex === null && challengeReward !== null} animationType="none" onRequestClose={dismissChallengeReward}>
+        <Animated.View style={[styles.modalBackdrop, { opacity: overlayOpacity }]}>
+          <Animated.View style={[styles.modalCard, styles.challengeRewardCard, { transform: [{ scale: modalScale }] }]}>
+            <View style={[styles.challengeRewardSeal, { borderColor: challengeReward?.accent }]}><Text style={[styles.challengeRewardCode, { color: challengeReward?.accent }]}>{challengeReward?.code}</Text></View>
+            <Text style={[styles.modalOverline, { color: challengeReward?.accent }]}>{challengeMoment?.overline}</Text>
+            <Text style={styles.modalTitle}>{challengeMoment?.title}</Text>
+            <Text style={styles.modalDescription}>{challengeMoment?.description}</Text>
+            <View style={[styles.rewardChip, { borderColor: challengeReward?.accent }]}><Text style={[styles.rewardChipText, { color: challengeReward?.accent }]}>+{challengeReward?.reward} CHALLENGE XP</Text></View>
+            <Pressable onPress={dismissChallengeReward} style={styles.modalButton}><Text style={styles.modalButtonText}>Continue expedition</Text><Text style={styles.modalButtonArrow}>→</Text></Pressable>
+          </Animated.View>
+        </Animated.View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -660,6 +754,50 @@ function ConfettiBurst({ accent, progress }: { accent: string; progress: Animate
 function formatWeekday(date: string) {
   const [year, month, day] = date.split('-').map(Number);
   return new Date(year, month - 1, day).toLocaleDateString([], { weekday: 'short' });
+}
+
+function formatChallengeValue(value: number, label: string) {
+  return label === 'KM' ? `${value.toFixed(2)} ${label}` : `${Math.floor(value).toLocaleString()} ${label}`;
+}
+
+function getDailyChallenges(dailyGoal: number, steps: number, activeSeconds: number, now: Date) {
+  const start = new Date(now.getFullYear(), 0, 0);
+  const dayOfYear = Math.floor((now.getTime() - start.getTime()) / 86_400_000);
+  const rotation = dayOfYear % 3;
+  const activeMinutes = Math.floor(activeSeconds / 60);
+  const sets = [
+    [
+      { accent: '#79D7F0', code: 'CH-01', current: steps * 0.00075, label: 'KM', reward: 180, target: 1.5, title: 'River Run', story: 'Cross 1.5 km before the day fades.' },
+      { accent: '#C9A4FF', code: 'CH-02', current: steps, label: 'STEPS', reward: 320, target: 5000, title: 'Ridge Rhythm', story: 'Hold a steady pace through 5,000 steps.' },
+      { accent: '#FFBC70', code: 'CH-03', current: activeMinutes, label: 'MIN', reward: 240, target: 15, title: 'Golden Hour', story: 'Collect fifteen active minutes today.' },
+    ],
+    [
+      { accent: '#6DE0C1', code: 'CH-04', current: steps * 0.00075, label: 'KM', reward: 230, target: 3, title: 'Forest Circuit', story: 'Follow the cedar route for three kilometres.' },
+      { accent: '#F29AB9', code: 'CH-05', current: steps, label: 'STEPS', reward: 400, target: 6500, title: 'Cedar Climb', story: 'Carry your pace beyond the valley floor.' },
+      { accent: '#A7B8FF', code: 'CH-06', current: activeMinutes, label: 'MIN', reward: 300, target: 20, title: 'Open Sky', story: 'Find twenty active minutes under open air.' },
+    ],
+    [
+      { accent: '#58B8F5', code: 'CH-07', current: steps * 0.00075, label: 'KM', reward: 120, target: 0.75, title: 'Harbor Run', story: 'Make a quick crossing to the harbour lights.' },
+      { accent: '#F0CF62', code: 'CH-08', current: steps, label: 'STEPS', reward: 220, target: 3000, title: 'Lantern Loop', story: 'Circle the lantern path before nightfall.' },
+      { accent: '#E59BFF', code: 'CH-09', current: activeMinutes, label: 'MIN', reward: 170, target: 10, title: 'Quiet Spark', story: 'Gather ten active minutes for a soft reset.' },
+    ],
+  ];
+  return sets[rotation];
+}
+
+function getChallengeMoment(code: string) {
+  const moments: Record<string, { overline: string; title: string; description: string }> = {
+    'CH-01': { overline: 'RIVER CROSSED', title: 'You found the far bank.', description: 'The river route is behind you. A cool current carries your reward into the valley.' },
+    'CH-02': { overline: 'RHYTHM FOUND', title: 'The ridge kept your pace.', description: 'Five thousand steps of steady momentum. The trail is learning your stride.' },
+    'CH-03': { overline: 'HOUR CAPTURED', title: 'You caught the light.', description: 'Fifteen active minutes turned an ordinary hour into something that belongs to you.' },
+    'CH-04': { overline: 'CEDAR ROUTE CLEARED', title: 'The forest opened for you.', description: 'Three kilometres through the cedar circuit. Your trail map grows deeper.' },
+    'CH-05': { overline: 'CLIMB COMPLETE', title: 'You rose above the valley.', description: 'You carried your pace past the easy ground and earned a higher view.' },
+    'CH-06': { overline: 'SKY UNLOCKED', title: 'You made room to breathe.', description: 'Twenty active minutes beneath open sky. The day feels wider now.' },
+    'CH-07': { overline: 'HARBOUR REACHED', title: 'The lights are waiting.', description: 'A swift crossing, completed. The harbour route has marked your arrival.' },
+    'CH-08': { overline: 'LANTERNS LIT', title: 'You completed the loop.', description: 'Each step lit another lantern along the path. The whole route is glowing.' },
+    'CH-09': { overline: 'SPARK KEPT', title: 'A quiet win, earned.', description: 'Ten active minutes is enough to reset the day and keep your inner spark alive.' },
+  };
+  return moments[code] ?? { overline: 'CHALLENGE CLEARED', title: 'Trail objective complete.', description: 'Your reward has been added to today’s energy.' };
 }
 
 function buildEmptyWeek(todaySteps: number) {
@@ -730,6 +868,49 @@ const styles = StyleSheet.create({
   insightCopy: { flex: 1, marginLeft: 10 },
   insightOverline: { color: '#A994FF', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 8, letterSpacing: 1.1 },
   insightText: { color: '#CFD8E5', fontFamily: 'SpaceGrotesk_400Regular', fontSize: 11, lineHeight: 16, marginTop: 3 },
+  expeditionMap: { backgroundColor: '#172536', borderColor: '#2B4564', borderRadius: 24, borderWidth: 1, marginTop: 14, overflow: 'hidden', padding: 17 },
+  mapGlowOne: { backgroundColor: '#A994FF', borderRadius: 90, height: 150, opacity: 0.11, position: 'absolute', right: -55, top: -73, width: 150 },
+  mapGlowTwo: { backgroundColor: '#B4E846', borderRadius: 54, bottom: -40, height: 108, left: -35, opacity: 0.09, position: 'absolute', width: 108 },
+  mapHeader: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between' },
+  mapOverline: { color: '#91A6C4', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 8, letterSpacing: 1.1 },
+  mapTitle: { color: '#F5F8FE', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 20, letterSpacing: -0.6, marginTop: 3 },
+  mapProgressChip: { backgroundColor: '#283B45', borderColor: '#42645A', borderRadius: 99, borderWidth: 1, paddingHorizontal: 8, paddingVertical: 6 },
+  mapProgressText: { color: '#C7F26A', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 8, letterSpacing: 0.7 },
+  mapRoute: { height: 103, marginHorizontal: 10, marginTop: 17, position: 'relative' },
+  mapRouteBase: { backgroundColor: '#344D6C', height: 3, left: 0, position: 'absolute', right: 0, top: 28 },
+  mapRouteFill: { backgroundColor: '#A4D842', height: 3, left: 0, position: 'absolute', top: 28, zIndex: 1 },
+  mapStopWrap: { alignItems: 'center', marginLeft: -25, position: 'absolute', top: 13, width: 50, zIndex: 2 },
+  mapStop: { alignItems: 'center', backgroundColor: '#253953', borderColor: '#54708E', borderRadius: 14, borderWidth: 1, height: 30, justifyContent: 'center', width: 30 },
+  mapStopReached: { backgroundColor: '#B4E846', borderColor: '#D8FF5E' },
+  mapStopIcon: { color: '#B3C2D6', fontSize: 13 },
+  mapStopIconReached: { color: '#172130' },
+  mapStopLabel: { color: '#71839B', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 8, lineHeight: 10, marginTop: 8, textAlign: 'center' },
+  mapStopLabelReached: { color: '#DCE7F4' },
+  mapRunner: { bottom: 54, marginLeft: -9, position: 'absolute', zIndex: 4 },
+  mapFooter: { borderTopColor: '#2A405B', borderTopWidth: 1, flexDirection: 'row', justifyContent: 'space-between', paddingTop: 12 },
+  mapFooterText: { color: '#A5B3C6', flex: 1, fontFamily: 'SpaceGrotesk_400Regular', fontSize: 10, lineHeight: 15, paddingRight: 12 },
+  mapFooterDistance: { color: '#C8FF50', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 10, letterSpacing: 0.6 },
+  challengeBoard: { gap: 10, marginTop: 14 },
+  challengeCard: { backgroundColor: '#151F2E', borderColor: '#2A3C57', borderRadius: 19, borderWidth: 1, overflow: 'hidden', padding: 15, position: 'relative' },
+  challengeRail: { bottom: 0, left: 0, opacity: 0.9, position: 'absolute', top: 0, width: 4 },
+  challengeHeader: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between' },
+  challengeCode: { fontFamily: 'SpaceGrotesk_700Bold', fontSize: 9, letterSpacing: 1.2 },
+  challengeReward: { color: '#CFD9E8', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 10, letterSpacing: 0.6 },
+  challengeTitle: { color: '#F3F6FC', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 17, marginTop: 8 },
+  challengeStory: { color: '#90A0B5', fontFamily: 'SpaceGrotesk_400Regular', fontSize: 11, marginTop: 3 },
+  challengeProgressLine: { backgroundColor: '#293B56', borderRadius: 99, height: 6, marginTop: 14, overflow: 'hidden' },
+  challengeProgressFill: { borderRadius: 99, height: '100%' },
+  challengeBottom: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between', marginTop: 8 },
+  challengeMetric: { color: '#E0E7F1', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 11 },
+  challengeMetricMuted: { color: '#738399', fontFamily: 'SpaceGrotesk_400Regular' },
+  challengeState: { color: '#98A8BC', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 10, letterSpacing: 0.8 },
+  tomorrowTrail: { alignItems: 'center', backgroundColor: '#141F2C', borderColor: '#2C425C', borderRadius: 17, borderWidth: 1, flexDirection: 'row', marginTop: 14, padding: 13 },
+  tomorrowOrb: { alignItems: 'center', backgroundColor: '#283A55', borderRadius: 12, height: 34, justifyContent: 'center', width: 34 },
+  tomorrowOrbText: { color: '#91CFFA', fontSize: 20 },
+  tomorrowCopy: { flex: 1, marginLeft: 10 },
+  tomorrowOverline: { color: '#85AFCF', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 8, letterSpacing: 1.1 },
+  tomorrowTitle: { color: '#D8E2ED', fontFamily: 'SpaceGrotesk_600SemiBold', fontSize: 11, marginTop: 3 },
+  tomorrowArrow: { color: '#91CFFA', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 24 },
   levelCard: { backgroundColor: '#111B29', borderColor: '#253650', borderRadius: 22, borderWidth: 1, marginBottom: 14, padding: 16 },
   levelCardTop: { alignItems: 'center', flexDirection: 'row' },
   levelEmblem: { alignItems: 'center', backgroundColor: '#5B55D9', borderRadius: 12, height: 39, justifyContent: 'center', width: 39 },
@@ -849,6 +1030,9 @@ const styles = StyleSheet.create({
   runnerLeg: { borderRadius: 3, height: 12, left: 9, position: 'absolute', top: 18, transform: [{ rotate: '29deg' }], width: 4 },
   runnerLegBack: { left: 6, transform: [{ rotate: '-28deg' }] },
   celebrationCard: { alignItems: 'center', paddingBottom: 24, paddingTop: 34 },
+  challengeRewardCard: { alignItems: 'center', paddingTop: 35 },
+  challengeRewardSeal: { alignItems: 'center', backgroundColor: '#111B29', borderRadius: 45, borderWidth: 2, height: 90, justifyContent: 'center', marginBottom: 18, width: 90 },
+  challengeRewardCode: { fontFamily: 'SpaceGrotesk_700Bold', fontSize: 14, letterSpacing: 1.1 },
   confettiLayer: { height: 180, left: '50%', marginLeft: -4, overflow: 'visible', position: 'absolute', top: 94, width: 8 },
   confettiPiece: { borderRadius: 3, height: 9, position: 'absolute', width: 6 },
   guideAuraLarge: { backgroundColor: '#B5F13D', borderRadius: 100, height: 200, opacity: 0.08, position: 'absolute', right: -82, top: -72, width: 200 },
