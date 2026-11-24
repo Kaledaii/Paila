@@ -40,6 +40,7 @@ type BackgroundStepSnapshot = {
   profileName?: string;
   avatar?: 'nova' | 'kai';
   hasProfile?: boolean;
+  trackingEnabled?: boolean;
 };
 
 type DailyHistory = {
@@ -97,7 +98,7 @@ export default function App() {
   useEffect(() => {
     const refreshSteps = async () => {
       if (!stepTracking) {
-        setTrackingMessage('Install the latest StepQuest build to enable continuous tracking.');
+        setTrackingMessage('Install the latest PAILA build to enable continuous tracking.');
         return;
       }
 
@@ -156,13 +157,13 @@ export default function App() {
           setChallengeRewardIndex(uncelebratedChallenge);
         }
       } catch {
-        setTrackingMessage('StepQuest could not read the background tracker.');
+        setTrackingMessage('PAILA could not read the background tracker.');
       }
     };
 
     const prepareTracking = async () => {
       if (!stepTracking) {
-        setTrackingMessage('Install the latest StepQuest build to enable continuous tracking.');
+        setTrackingMessage('Install the latest PAILA build to enable continuous tracking.');
         return;
       }
 
@@ -171,10 +172,19 @@ export default function App() {
           PermissionsAndroid.PERMISSIONS.ACTIVITY_RECOGNITION,
         );
         setIsPedometerAvailable(hasPermission);
-        if (hasPermission) {
+        const snapshot = await stepTracking.getDailySteps();
+        if (hasPermission && snapshot.trackingEnabled !== false) {
+          if (Number(Platform.Version) >= 33) {
+            await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS);
+          }
           await stepTracking.start();
           setIsTracking(true);
-          setTrackingMessage('Background tracking is on. StepQuest keeps counting when locked.');
+          setTrackingMessage('Background tracking is on. PAILA keeps counting when locked.');
+        } else if (!hasPermission) {
+          setIsTracking(false);
+        } else {
+          setIsTracking(false);
+          setTrackingMessage('Tracking is paused. Resume whenever you are ready.');
         }
       } catch {
         setIsPedometerAvailable(false);
@@ -208,14 +218,18 @@ export default function App() {
 
   const toggleTracking = async () => {
     if (!stepTracking) {
-      setTrackingMessage('Install the latest StepQuest build to enable continuous tracking.');
+      setTrackingMessage('Install the latest PAILA build to enable continuous tracking.');
       return;
     }
 
     if (isTracking) {
-      await stepTracking.stop();
-      setIsTracking(false);
-      setTrackingMessage('Tracking paused. Today’s steps are saved on this phone.');
+      try {
+        await stepTracking.stop();
+        setIsTracking(false);
+        setTrackingMessage('Tracking paused. Today’s steps are saved on this phone.');
+      } catch {
+        setTrackingMessage('PAILA could not pause tracking. Try again.');
+      }
       return;
     }
 
@@ -231,10 +245,17 @@ export default function App() {
       return;
     }
 
-    await stepTracking.start();
-    setIsPedometerAvailable(true);
-    setIsTracking(true);
-    setTrackingMessage('Background tracking is on. Updates can arrive in small batches.');
+    try {
+      if (Number(Platform.Version) >= 33) {
+        await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS);
+      }
+      await stepTracking.start();
+      setIsPedometerAvailable(true);
+      setIsTracking(true);
+      setTrackingMessage('Background tracking is on. Updates can arrive in small batches.');
+    } catch {
+      setTrackingMessage('PAILA could not start tracking. Check the permission and try again.');
+    }
   };
 
   const dismissGuide = async () => {
@@ -359,8 +380,8 @@ export default function App() {
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
         <View style={styles.topBar}>
           <View>
-            <Text style={styles.eyebrow}>THE QUEST CONTINUES</Text>
-            <Text style={styles.brand}>StepQuest</Text>
+            <Text style={styles.eyebrow}>हरेक पाइला, नयाँ संसार।</Text>
+            <Text style={styles.brand}>PAILA</Text>
           </View>
           <View style={styles.topActions}>
             <Pressable onPress={() => setSettingsVisible(true)} style={styles.settingsButton}><Text style={styles.settingsGlyph}>⚙</Text></Pressable>
@@ -593,7 +614,7 @@ export default function App() {
             <View style={styles.guideAuraSmall} />
             <Text style={styles.modalOverline}>WELCOME, EXPLORER</Text>
             <Text style={styles.modalTitle}>Every walk becomes a quest.</Text>
-            <Text style={styles.modalDescription}>StepQuest turns your real-world movement into a small daily adventure.</Text>
+            <Text style={styles.modalDescription}>PAILA turns your real-world movement into a small daily adventure.</Text>
             <View style={styles.guideRuleRow}>
               <View style={[styles.guideRuleIcon, { backgroundColor: '#314B2B' }]}><Text style={styles.guideRuleEmoji}>⚡</Text></View>
               <View style={styles.guideRuleCopy}><Text style={styles.guideRuleTitle}>Earn XP</Text><Text style={styles.guideRuleDescription}>Every step builds your level.</Text></View>
@@ -656,10 +677,10 @@ export default function App() {
             <Text style={styles.modalOverline}>TRAIL SETTINGS</Text>
             <Text style={styles.modalTitle}>Keep your journey true.</Text>
             <View style={styles.settingRow}><View><Text style={styles.settingTitle}>Step tracking</Text><Text style={styles.settingDescription}>{isTracking ? 'Active in the background' : 'Currently paused'}</Text></View><View style={[styles.settingPill, isTracking && styles.settingPillActive]}><Text style={styles.settingPillText}>{isTracking ? 'ACTIVE' : 'PAUSED'}</Text></View></View>
-            <View style={styles.settingRow}><View><Text style={styles.settingTitle}>Tracking notification</Text><Text style={styles.settingDescription}>Shows while StepQuest counts in background.</Text></View><Text style={styles.settingCheck}>✓</Text></View>
+            <View style={styles.settingRow}><View><Text style={styles.settingTitle}>Tracking notification</Text><Text style={styles.settingDescription}>Shows while PAILA counts in background.</Text></View><Text style={styles.settingCheck}>✓</Text></View>
             <Pressable onPress={() => { setSettingsVisible(false); openProfile(); }} style={styles.settingsAction}><Text style={styles.settingsActionText}>Edit profile & daily summit</Text><Text style={styles.settingsActionArrow}>›</Text></Pressable>
             <Pressable onPress={() => { setSettingsVisible(false); toggleTracking(); }} style={styles.settingsAction}><Text style={styles.settingsActionText}>{isTracking ? 'Pause background tracking' : 'Resume background tracking'}</Text><Text style={styles.settingsActionArrow}>›</Text></Pressable>
-            <Text style={styles.settingsFootnote}>StepQuest keeps movement data on this phone.</Text>
+            <Text style={styles.settingsFootnote}>PAILA keeps movement data on this phone.</Text>
             <Pressable onPress={() => setSettingsVisible(false)} style={styles.modalButton}><Text style={styles.modalButtonText}>Back to my trail</Text><Text style={styles.modalButtonArrow}>→</Text></Pressable>
           </View>
         </View>
@@ -761,8 +782,7 @@ function formatChallengeValue(value: number, label: string) {
 }
 
 function getDailyChallenges(dailyGoal: number, steps: number, activeSeconds: number, now: Date) {
-  const start = new Date(now.getFullYear(), 0, 0);
-  const dayOfYear = Math.floor((now.getTime() - start.getTime()) / 86_400_000);
+  const dayOfYear = Math.round((Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) - Date.UTC(now.getFullYear(), 0, 0)) / 86_400_000);
   const rotation = dayOfYear % 3;
   const activeMinutes = Math.floor(activeSeconds / 60);
   const sets = [
