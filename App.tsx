@@ -1,7 +1,7 @@
 import { SpaceGrotesk_400Regular, SpaceGrotesk_600SemiBold, SpaceGrotesk_700Bold, useFonts } from '@expo-google-fonts/space-grotesk';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useRef, useState } from 'react';
-import { Animated, Easing, Modal, NativeModules, PermissionsAndroid, Platform, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Animated, Easing, Modal, NativeModules, PermissionsAndroid, Platform, Pressable, SafeAreaView, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 
 const defaultDailyGoal = 8000;
 
@@ -40,6 +40,7 @@ type BackgroundStepSnapshot = {
   profileName?: string;
   avatar?: 'nova' | 'kai';
   hasProfile?: boolean;
+  trackingEnabled?: boolean;
 };
 
 type DailyHistory = {
@@ -97,7 +98,7 @@ export default function App() {
   useEffect(() => {
     const refreshSteps = async () => {
       if (!stepTracking) {
-        setTrackingMessage('Install the latest StepQuest build to enable continuous tracking.');
+        setTrackingMessage('Install the latest PAILA build to enable continuous tracking.');
         return;
       }
 
@@ -156,13 +157,13 @@ export default function App() {
           setChallengeRewardIndex(uncelebratedChallenge);
         }
       } catch {
-        setTrackingMessage('StepQuest could not read the background tracker.');
+        setTrackingMessage('PAILA could not read the background tracker.');
       }
     };
 
     const prepareTracking = async () => {
       if (!stepTracking) {
-        setTrackingMessage('Install the latest StepQuest build to enable continuous tracking.');
+        setTrackingMessage('Install the latest PAILA build to enable continuous tracking.');
         return;
       }
 
@@ -171,10 +172,19 @@ export default function App() {
           PermissionsAndroid.PERMISSIONS.ACTIVITY_RECOGNITION,
         );
         setIsPedometerAvailable(hasPermission);
-        if (hasPermission) {
+        const snapshot = await stepTracking.getDailySteps();
+        if (hasPermission && snapshot.trackingEnabled !== false) {
+          if (Number(Platform.Version) >= 33) {
+            await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS);
+          }
           await stepTracking.start();
           setIsTracking(true);
-          setTrackingMessage('Background tracking is on. StepQuest keeps counting when locked.');
+          setTrackingMessage('Background tracking is on. PAILA keeps counting when locked.');
+        } else if (!hasPermission) {
+          setIsTracking(false);
+        } else {
+          setIsTracking(false);
+          setTrackingMessage('Tracking is paused. Resume whenever you are ready.');
         }
       } catch {
         setIsPedometerAvailable(false);
@@ -208,14 +218,18 @@ export default function App() {
 
   const toggleTracking = async () => {
     if (!stepTracking) {
-      setTrackingMessage('Install the latest StepQuest build to enable continuous tracking.');
+      setTrackingMessage('Install the latest PAILA build to enable continuous tracking.');
       return;
     }
 
     if (isTracking) {
-      await stepTracking.stop();
-      setIsTracking(false);
-      setTrackingMessage('Tracking paused. Today’s steps are saved on this phone.');
+      try {
+        await stepTracking.stop();
+        setIsTracking(false);
+        setTrackingMessage('Tracking paused. Today’s steps are saved on this phone.');
+      } catch {
+        setTrackingMessage('PAILA could not pause tracking. Try again.');
+      }
       return;
     }
 
@@ -231,10 +245,17 @@ export default function App() {
       return;
     }
 
-    await stepTracking.start();
-    setIsPedometerAvailable(true);
-    setIsTracking(true);
-    setTrackingMessage('Background tracking is on. Updates can arrive in small batches.');
+    try {
+      if (Number(Platform.Version) >= 33) {
+        await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS);
+      }
+      await stepTracking.start();
+      setIsPedometerAvailable(true);
+      setIsTracking(true);
+      setTrackingMessage('Background tracking is on. Updates can arrive in small batches.');
+    } catch {
+      setTrackingMessage('PAILA could not start tracking. Check the permission and try again.');
+    }
   };
 
   const dismissGuide = async () => {
@@ -288,6 +309,22 @@ export default function App() {
     }
   };
 
+  const shareTrail = async () => {
+    const remaining = Math.max(dailyGoal - dailySteps, 0);
+    const summitLine = remaining === 0
+      ? `cleared their ${dailyGoal.toLocaleString()}-step daily summit`
+      : `is ${remaining.toLocaleString()} steps from their ${dailyGoal.toLocaleString()}-step daily summit`;
+
+    try {
+      await Share.share({
+        title: 'My PAILA trail',
+        message: `हरेक पाइला, नयाँ संसार।\n\n${profileName} walked ${dailySteps.toLocaleString()} steps today, earned ${xp.toLocaleString()} XP, and ${summitLine}.\n\nPAILA · every step opens a new world.`,
+      });
+    } catch {
+      setTrackingMessage('PAILA could not open sharing right now. Please try again.');
+    }
+  };
+
   const shownSteps = dailySteps;
   const previewBonusXp = dailyBonusXp + challengeBonusXp;
   const progress = Math.min(Math.round((shownSteps / dailyGoal) * 100), 100);
@@ -299,6 +336,26 @@ export default function App() {
   const level = Math.floor(totalXp / xpPerLevel) + 1;
   const rankTitle = rankTitles[Math.min(level - 1, rankTitles.length - 1)];
   const levelProgress = Math.round(((totalXp % xpPerLevel) / xpPerLevel) * 100);
+  const worldRegions = [
+    { accent: '#8EDB58', biome: 'FERNWOOD VALLEY', icon: '⌂', name: 'Kora Valley', requirement: 0, story: 'Quiet cedar paths, moss shelters, and your first summit.', relics: [{ icon: '◒', name: 'Moss Compass', at: 800 }, { icon: '≈', name: 'River Thread', at: 2600 }, { icon: '⌇', name: 'Cedar Mark', at: 5000 }] },
+    { accent: '#FFB56C', biome: 'EMBERWOOD', icon: '♨', name: 'Cinder Grove', requirement: 6000, story: 'A warm forest route where lanterns appear after dusk.', relics: [{ icon: '◉', name: 'Amber Seed', at: 7500 }, { icon: '⟡', name: 'Sootflower', at: 10500 }, { icon: '⌁', name: 'Lantern Key', at: 14500 }] },
+    { accent: '#8DBBFF', biome: 'HIGH COUNTRY', icon: '☄', name: 'Aster Ridge', requirement: 16000, story: 'Wind-carved trails beneath a sky full of moving light.', relics: [{ icon: '≋', name: 'Cloud Ribbon', at: 18000 }, { icon: '◈', name: 'Glacier Glass', at: 22000 }, { icon: '⌁', name: 'Wind Chime', at: 27500 }] },
+    { accent: '#D5A4FF', biome: 'FAR HORIZON', icon: '✷', name: 'Solara Pass', requirement: 30000, story: 'The long route beyond the clouds, reserved for legends.', relics: [{ icon: '◌', name: 'Dawn Dial', at: 33000 }, { icon: '⋈', name: 'Aurora Knot', at: 38000 }, { icon: '⊹', name: 'Summit Script', at: 45000 }] },
+  ];
+  const unlockedWorldCount = worldRegions.filter((region) => totalXp >= region.requirement).length;
+  const currentWorldRegion = [...worldRegions].reverse().find((region) => totalXp >= region.requirement) ?? worldRegions[0];
+  const nextWorldRegion = worldRegions.find((region) => totalXp < region.requirement);
+  const foundRelics = currentWorldRegion.relics.filter((relic) => totalXp >= relic.at).length;
+  const localHour = new Date().getHours();
+  const worldMood = localHour < 6
+    ? { accent: '#AFA2FF', icon: '☾', label: 'NIGHT WATCH', sky: '#625AAB', note: 'The quiet paths belong to the moonlit walkers.' }
+    : localHour < 10
+      ? { accent: '#FFCD75', icon: '◒', label: 'FIRST LIGHT', sky: '#E59A61', note: 'The horizon is opening. Small steps carry far in the morning.' }
+      : localHour < 17
+        ? { accent: '#82D4F3', icon: '☼', label: 'CLEAR SKY', sky: '#52A8D1', note: 'A wide trail and an open sky. Your route is bright today.' }
+        : localHour < 20
+          ? { accent: '#FF9C76', icon: '≋', label: 'GOLDEN DESCENT', sky: '#B96462', note: 'The light is turning amber. One more path before evening settles.' }
+          : { accent: '#8F93E8', icon: '◌', label: 'LANTERN HOUR', sky: '#4C4E88', note: 'The trail is softer now. Your lanterns still remember every step.' };
   const completedQuestCount = [1000, 3000, dailyGoal].filter((target) => shownSteps >= target).length;
   const activeQuest = shownSteps < 1000
     ? { description: 'A small walk is the best way to begin.', number: '01', reward: 250, start: 0, target: 1000, title: 'Take your first 1,000 steps' }
@@ -359,8 +416,8 @@ export default function App() {
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
         <View style={styles.topBar}>
           <View>
-            <Text style={styles.eyebrow}>THE QUEST CONTINUES</Text>
-            <Text style={styles.brand}>StepQuest</Text>
+            <Text style={styles.eyebrow}>हरेक पाइला, नयाँ संसार।</Text>
+            <Text style={styles.brand}>PAILA</Text>
           </View>
           <View style={styles.topActions}>
             <Pressable onPress={() => setSettingsVisible(true)} style={styles.settingsButton}><Text style={styles.settingsGlyph}>⚙</Text></Pressable>
@@ -420,6 +477,26 @@ export default function App() {
         </View>
 
         <View style={styles.sectionHeading}>
+          <Text style={styles.sectionTitle}>TRAIL CIRCLE</Text>
+          <Text style={styles.sectionCount}>YOUR FIELD NOTE</Text>
+        </View>
+        <View style={styles.circleCard}>
+          <View style={styles.circleGlowOne} /><View style={styles.circleGlowTwo} />
+          <View style={styles.circleHeader}>
+            <View style={styles.circlePortrait}><TrailRunner avatar={avatar} /></View>
+            <View style={styles.circleIdentity}><Text style={styles.circleName}>{profileName}</Text><Text style={styles.circleRank}>LEVEL {level} · {rankTitle.toUpperCase()}</Text></View>
+            <View style={styles.circleStreak}><Text style={styles.circleStreakValue}>{streak}</Text><Text style={styles.circleStreakLabel}>DAY{streak === 1 ? '' : 'S'}</Text></View>
+          </View>
+          <View style={styles.circleRouteLine}>
+            <View style={styles.circleRouteDot} /><View style={styles.circleRouteDash} /><View style={styles.circleRouteDot} /><View style={styles.circleRouteDash} /><View style={styles.circleRouteSummit}><Text style={styles.circleRouteSummitText}>▲</Text></View>
+          </View>
+          <Text style={styles.circleNote}>{dailySteps === 0 ? 'The trail is quiet. Your first step will write today’s story.' : `${dailySteps.toLocaleString()} steps recorded on today’s path.`}</Text>
+          <Pressable onPress={shareTrail} style={({ pressed }) => [styles.circleShareButton, pressed && styles.circleShareButtonPressed]}>
+            <Text style={styles.circleShareGlyph}>↗</Text><Text style={styles.circleShareText}>Share today’s trail</Text><Text style={styles.circleShareArrow}>→</Text>
+          </Pressable>
+        </View>
+
+        <View style={styles.sectionHeading}>
           <Text style={styles.sectionTitle}>TODAY’S EXPEDITION</Text>
           <Text style={styles.sectionCount}>KORA VALLEY</Text>
         </View>
@@ -437,6 +514,37 @@ export default function App() {
             <View style={[styles.mapRunner, { left: `${Math.min(Math.max(progress, 3), 96)}%` }]}><TrailRunner avatar={avatar} /></View>
           </View>
           <View style={styles.mapFooter}><Text style={styles.mapFooterText}>{shownSteps >= dailyGoal ? 'Summit reached — the Kora beacon is lit.' : `Next landmark: ${expeditionStops.find((stop) => stop.step > shownSteps)?.name ?? 'Kora Summit'}`}</Text><Text style={styles.mapFooterDistance}>{distance} KM</Text></View>
+        </View>
+
+        <View style={styles.sectionHeading}>
+          <Text style={styles.sectionTitle}>THE LIVING WORLD</Text>
+          <Text style={styles.sectionCount}>{unlockedWorldCount}/{worldRegions.length} REGIONS FOUND</Text>
+        </View>
+        <View style={styles.worldAtlas}>
+          <View style={[styles.worldSky, { backgroundColor: worldMood.sky }]} /><View style={styles.worldMist} />
+          <View style={styles.worldAtlasHeader}><View><Text style={styles.worldOverline}>CURRENT EXPEDITION</Text><Text style={styles.worldTitle}>{currentWorldRegion.name}</Text></View><View style={[styles.worldSeal, { borderColor: currentWorldRegion.accent }]}><Text style={[styles.worldSealIcon, { color: currentWorldRegion.accent }]}>{currentWorldRegion.icon}</Text></View></View>
+          <Text style={styles.worldStory}>{currentWorldRegion.story}</Text>
+          <View style={[styles.worldMoodStrip, { borderColor: worldMood.accent }]}><View style={[styles.worldMoodGlyph, { backgroundColor: worldMood.accent }]}><Text style={styles.worldMoodGlyphText}>{worldMood.icon}</Text></View><View style={styles.worldMoodCopy}><Text style={[styles.worldMoodLabel, { color: worldMood.accent }]}>{worldMood.label}</Text><Text style={styles.worldMoodNote}>{worldMood.note}</Text></View></View>
+          <View style={styles.worldTerrain}><View style={[styles.worldPeak, styles.worldPeakTall, { backgroundColor: currentWorldRegion.accent }]} /><View style={[styles.worldPeak, styles.worldPeakMid, { backgroundColor: currentWorldRegion.accent }]} /><View style={styles.worldTrail}><TrailRunner avatar={avatar} /></View></View>
+          <View style={styles.worldRouteList}>
+            {worldRegions.map((region, index) => {
+              const unlocked = totalXp >= region.requirement;
+              const active = region.name === currentWorldRegion.name;
+              return <View key={region.name} style={styles.worldRouteRow}>
+                <View style={styles.worldRouteRail}><View style={[styles.worldRouteMarker, unlocked && { backgroundColor: region.accent, borderColor: region.accent }, active && styles.worldRouteMarkerActive]}><Text style={[styles.worldRouteGlyph, unlocked && styles.worldRouteGlyphUnlocked]}>{unlocked ? region.icon : '·'}</Text></View>{index < worldRegions.length - 1 && <View style={[styles.worldRouteStem, unlocked && styles.worldRouteStemUnlocked]} />}</View>
+                <View style={styles.worldRouteCopy}><Text style={[styles.worldRouteBiome, unlocked && { color: region.accent }]}>{region.biome}</Text><Text style={[styles.worldRouteName, !unlocked && styles.worldRouteNameLocked]}>{region.name}</Text></View>
+                <Text style={[styles.worldRouteStatus, unlocked && { color: region.accent }]}>{unlocked ? (active ? 'HERE' : 'FOUND') : `${(region.requirement - totalXp).toLocaleString()} XP`}</Text>
+              </View>;
+            })}
+          </View>
+          <View style={styles.relicHeader}><View><Text style={styles.relicOverline}>FIELD ARCHIVE</Text><Text style={styles.relicTitle}>{foundRelics}/{currentWorldRegion.relics.length} local finds</Text></View><Text style={[styles.relicRegionMark, { color: currentWorldRegion.accent }]}>{currentWorldRegion.icon}</Text></View>
+          <View style={styles.relicShelf}>
+            {currentWorldRegion.relics.map((relic) => {
+              const found = totalXp >= relic.at;
+              return <View key={relic.name} style={styles.relicItem}><View style={[styles.relicToken, found && { backgroundColor: currentWorldRegion.accent, borderColor: currentWorldRegion.accent }]}><Text style={[styles.relicTokenIcon, found && styles.relicTokenIconFound]}>{found ? relic.icon : '?'}</Text></View><Text style={[styles.relicName, !found && styles.relicNameLocked]}>{found ? relic.name : `${relic.at.toLocaleString()} XP`}</Text></View>;
+            })}
+          </View>
+          <View style={styles.worldFooter}><Text style={styles.worldFooterText}>{nextWorldRegion ? `${nextWorldRegion.name} appears in ${(nextWorldRegion.requirement - totalXp).toLocaleString()} XP.` : 'Every known horizon is open. Keep writing the legend.'}</Text><Text style={[styles.worldFooterMark, { color: currentWorldRegion.accent }]}>✦</Text></View>
         </View>
 
         <View style={styles.sectionHeading}>
@@ -593,7 +701,7 @@ export default function App() {
             <View style={styles.guideAuraSmall} />
             <Text style={styles.modalOverline}>WELCOME, EXPLORER</Text>
             <Text style={styles.modalTitle}>Every walk becomes a quest.</Text>
-            <Text style={styles.modalDescription}>StepQuest turns your real-world movement into a small daily adventure.</Text>
+            <Text style={styles.modalDescription}>PAILA turns your real-world movement into a small daily adventure.</Text>
             <View style={styles.guideRuleRow}>
               <View style={[styles.guideRuleIcon, { backgroundColor: '#314B2B' }]}><Text style={styles.guideRuleEmoji}>⚡</Text></View>
               <View style={styles.guideRuleCopy}><Text style={styles.guideRuleTitle}>Earn XP</Text><Text style={styles.guideRuleDescription}>Every step builds your level.</Text></View>
@@ -656,10 +764,11 @@ export default function App() {
             <Text style={styles.modalOverline}>TRAIL SETTINGS</Text>
             <Text style={styles.modalTitle}>Keep your journey true.</Text>
             <View style={styles.settingRow}><View><Text style={styles.settingTitle}>Step tracking</Text><Text style={styles.settingDescription}>{isTracking ? 'Active in the background' : 'Currently paused'}</Text></View><View style={[styles.settingPill, isTracking && styles.settingPillActive]}><Text style={styles.settingPillText}>{isTracking ? 'ACTIVE' : 'PAUSED'}</Text></View></View>
-            <View style={styles.settingRow}><View><Text style={styles.settingTitle}>Tracking notification</Text><Text style={styles.settingDescription}>Shows while StepQuest counts in background.</Text></View><Text style={styles.settingCheck}>✓</Text></View>
+            <View style={styles.settingRow}><View><Text style={styles.settingTitle}>Tracking notification</Text><Text style={styles.settingDescription}>Shows while PAILA counts in background.</Text></View><Text style={styles.settingCheck}>✓</Text></View>
             <Pressable onPress={() => { setSettingsVisible(false); openProfile(); }} style={styles.settingsAction}><Text style={styles.settingsActionText}>Edit profile & daily summit</Text><Text style={styles.settingsActionArrow}>›</Text></Pressable>
+            <Pressable onPress={() => { setSettingsVisible(false); void shareTrail(); }} style={styles.settingsAction}><Text style={styles.settingsActionText}>Share today’s trail</Text><Text style={styles.settingsActionArrow}>›</Text></Pressable>
             <Pressable onPress={() => { setSettingsVisible(false); toggleTracking(); }} style={styles.settingsAction}><Text style={styles.settingsActionText}>{isTracking ? 'Pause background tracking' : 'Resume background tracking'}</Text><Text style={styles.settingsActionArrow}>›</Text></Pressable>
-            <Text style={styles.settingsFootnote}>StepQuest keeps movement data on this phone.</Text>
+            <Text style={styles.settingsFootnote}>PAILA keeps movement data on this phone.</Text>
             <Pressable onPress={() => setSettingsVisible(false)} style={styles.modalButton}><Text style={styles.modalButtonText}>Back to my trail</Text><Text style={styles.modalButtonArrow}>→</Text></Pressable>
           </View>
         </View>
@@ -761,8 +870,7 @@ function formatChallengeValue(value: number, label: string) {
 }
 
 function getDailyChallenges(dailyGoal: number, steps: number, activeSeconds: number, now: Date) {
-  const start = new Date(now.getFullYear(), 0, 0);
-  const dayOfYear = Math.floor((now.getTime() - start.getTime()) / 86_400_000);
+  const dayOfYear = Math.round((Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) - Date.UTC(now.getFullYear(), 0, 0)) / 86_400_000);
   const rotation = dayOfYear % 3;
   const activeMinutes = Math.floor(activeSeconds / 60);
   const sets = [
@@ -868,6 +976,28 @@ const styles = StyleSheet.create({
   insightCopy: { flex: 1, marginLeft: 10 },
   insightOverline: { color: '#A994FF', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 8, letterSpacing: 1.1 },
   insightText: { color: '#CFD8E5', fontFamily: 'SpaceGrotesk_400Regular', fontSize: 11, lineHeight: 16, marginTop: 3 },
+  circleCard: { backgroundColor: '#132238', borderColor: '#36577A', borderRadius: 24, borderWidth: 1, marginTop: 14, overflow: 'hidden', padding: 17 },
+  circleGlowOne: { backgroundColor: '#5BC4E9', borderRadius: 72, height: 144, opacity: 0.11, position: 'absolute', right: -50, top: -65, width: 144 },
+  circleGlowTwo: { backgroundColor: '#E9B75B', borderRadius: 48, bottom: -52, height: 96, left: -30, opacity: 0.08, position: 'absolute', width: 96 },
+  circleHeader: { alignItems: 'center', flexDirection: 'row' },
+  circlePortrait: { alignItems: 'center', backgroundColor: '#254360', borderColor: '#6398BB', borderRadius: 17, borderWidth: 1, height: 45, justifyContent: 'center', width: 45 },
+  circleIdentity: { flex: 1, marginLeft: 11 },
+  circleName: { color: '#F4F8FF', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 15 },
+  circleRank: { color: '#9FC4DB', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 8, letterSpacing: 0.7, marginTop: 3 },
+  circleStreak: { alignItems: 'center', backgroundColor: '#283A4A', borderColor: '#4D7184', borderRadius: 12, borderWidth: 1, minWidth: 43, paddingHorizontal: 7, paddingVertical: 6 },
+  circleStreakValue: { color: '#FFD381', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 15 },
+  circleStreakLabel: { color: '#AFBEC9', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 7, letterSpacing: 0.6 },
+  circleRouteLine: { alignItems: 'center', flexDirection: 'row', marginHorizontal: 13, marginTop: 18 },
+  circleRouteDot: { backgroundColor: '#6BCDEB', borderColor: '#B3EEFF', borderRadius: 5, borderWidth: 1, height: 10, width: 10 },
+  circleRouteDash: { borderTopColor: '#537B9B', borderTopWidth: 1, flex: 1, marginHorizontal: 5 },
+  circleRouteSummit: { alignItems: 'center', backgroundColor: '#E8BD65', borderRadius: 11, height: 22, justifyContent: 'center', width: 22 },
+  circleRouteSummitText: { color: '#172536', fontSize: 11 },
+  circleNote: { color: '#C6D6E3', fontFamily: 'SpaceGrotesk_400Regular', fontSize: 11, lineHeight: 16, marginTop: 13 },
+  circleShareButton: { alignItems: 'center', backgroundColor: '#91D8EF', borderRadius: 14, flexDirection: 'row', marginTop: 15, paddingHorizontal: 13, paddingVertical: 12 },
+  circleShareButtonPressed: { opacity: 0.8, transform: [{ scale: 0.99 }] },
+  circleShareGlyph: { color: '#123044', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 17, marginRight: 10 },
+  circleShareText: { color: '#123044', flex: 1, fontFamily: 'SpaceGrotesk_700Bold', fontSize: 12 },
+  circleShareArrow: { color: '#123044', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 19 },
   expeditionMap: { backgroundColor: '#172536', borderColor: '#2B4564', borderRadius: 24, borderWidth: 1, marginTop: 14, overflow: 'hidden', padding: 17 },
   mapGlowOne: { backgroundColor: '#A994FF', borderRadius: 90, height: 150, opacity: 0.11, position: 'absolute', right: -55, top: -73, width: 150 },
   mapGlowTwo: { backgroundColor: '#B4E846', borderRadius: 54, bottom: -40, height: 108, left: -35, opacity: 0.09, position: 'absolute', width: 108 },
@@ -890,6 +1020,54 @@ const styles = StyleSheet.create({
   mapFooter: { borderTopColor: '#2A405B', borderTopWidth: 1, flexDirection: 'row', justifyContent: 'space-between', paddingTop: 12 },
   mapFooterText: { color: '#A5B3C6', flex: 1, fontFamily: 'SpaceGrotesk_400Regular', fontSize: 10, lineHeight: 15, paddingRight: 12 },
   mapFooterDistance: { color: '#C8FF50', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 10, letterSpacing: 0.6 },
+  worldAtlas: { backgroundColor: '#142332', borderColor: '#33546C', borderRadius: 25, borderWidth: 1, marginTop: 14, overflow: 'hidden', padding: 18 },
+  worldSky: { backgroundColor: '#75BEE2', borderRadius: 100, height: 180, opacity: 0.12, position: 'absolute', right: -86, top: -98, width: 180 },
+  worldMist: { backgroundColor: '#C5E876', borderRadius: 80, bottom: -74, height: 140, left: -65, opacity: 0.08, position: 'absolute', width: 140 },
+  worldAtlasHeader: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between' },
+  worldOverline: { color: '#91AAC0', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 8, letterSpacing: 1.2 },
+  worldTitle: { color: '#F6FAFF', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 22, letterSpacing: -0.7, marginTop: 4 },
+  worldSeal: { alignItems: 'center', backgroundColor: '#192E41', borderRadius: 15, borderWidth: 1, height: 43, justifyContent: 'center', width: 43 },
+  worldSealIcon: { fontSize: 20 },
+  worldStory: { color: '#B7C8D5', fontFamily: 'SpaceGrotesk_400Regular', fontSize: 11, lineHeight: 16, marginTop: 10, maxWidth: '86%' },
+  worldMoodStrip: { alignItems: 'center', backgroundColor: '#112131', borderRadius: 14, borderWidth: 1, flexDirection: 'row', marginTop: 14, padding: 9 },
+  worldMoodGlyph: { alignItems: 'center', borderRadius: 10, height: 30, justifyContent: 'center', width: 30 },
+  worldMoodGlyphText: { color: '#142332', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 15 },
+  worldMoodCopy: { flex: 1, marginLeft: 9 },
+  worldMoodLabel: { fontFamily: 'SpaceGrotesk_700Bold', fontSize: 8, letterSpacing: 1.1 },
+  worldMoodNote: { color: '#A8BBC9', fontFamily: 'SpaceGrotesk_400Regular', fontSize: 9, lineHeight: 13, marginTop: 2 },
+  worldTerrain: { height: 80, marginTop: 4, overflow: 'hidden', position: 'relative' },
+  worldPeak: { bottom: -33, opacity: 0.82, position: 'absolute', transform: [{ rotate: '45deg' }] },
+  worldPeakTall: { height: 102, right: 27, width: 102 },
+  worldPeakMid: { height: 71, right: 103, width: 71 },
+  worldTrail: { bottom: 4, left: '48%', position: 'absolute' },
+  worldRouteList: { borderTopColor: '#304A60', borderTopWidth: 1, paddingTop: 14 },
+  worldRouteRow: { alignItems: 'center', flexDirection: 'row', minHeight: 48 },
+  worldRouteRail: { alignItems: 'center', alignSelf: 'stretch', marginRight: 11, width: 22 },
+  worldRouteMarker: { alignItems: 'center', backgroundColor: '#263B4E', borderColor: '#536A7D', borderRadius: 9, borderWidth: 1, height: 18, justifyContent: 'center', width: 18, zIndex: 1 },
+  worldRouteMarkerActive: { borderWidth: 3, shadowColor: '#D7F599', shadowOpacity: 0.4, shadowRadius: 7 },
+  worldRouteGlyph: { color: '#7890A2', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 12, lineHeight: 14 },
+  worldRouteGlyphUnlocked: { color: '#142332', fontSize: 10 },
+  worldRouteStem: { backgroundColor: '#395168', bottom: 0, position: 'absolute', top: 17, width: 2 },
+  worldRouteStemUnlocked: { backgroundColor: '#8AA5B6' },
+  worldRouteCopy: { flex: 1 },
+  worldRouteBiome: { color: '#6D8598', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 7, letterSpacing: 1 },
+  worldRouteName: { color: '#EAF2F9', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 13, marginTop: 2 },
+  worldRouteNameLocked: { color: '#778B9D' },
+  worldRouteStatus: { color: '#8098AA', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 8, letterSpacing: 0.5, marginLeft: 10 },
+  relicHeader: { alignItems: 'center', borderTopColor: '#304A60', borderTopWidth: 1, flexDirection: 'row', justifyContent: 'space-between', marginTop: 16, paddingTop: 14 },
+  relicOverline: { color: '#89A2B8', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 8, letterSpacing: 1.1 },
+  relicTitle: { color: '#E3EDF5', fontFamily: 'SpaceGrotesk_600SemiBold', fontSize: 11, marginTop: 3 },
+  relicRegionMark: { fontFamily: 'SpaceGrotesk_700Bold', fontSize: 20 },
+  relicShelf: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 13 },
+  relicItem: { alignItems: 'center', width: '31%' },
+  relicToken: { alignItems: 'center', backgroundColor: '#22394C', borderColor: '#526B7E', borderRadius: 16, borderWidth: 1, height: 43, justifyContent: 'center', width: 43 },
+  relicTokenIcon: { color: '#7890A2', fontFamily: 'SpaceGrotesk_700Bold', fontSize: 16 },
+  relicTokenIconFound: { color: '#142332' },
+  relicName: { color: '#D9E6EF', fontFamily: 'SpaceGrotesk_600SemiBold', fontSize: 8, lineHeight: 11, marginTop: 7, textAlign: 'center' },
+  relicNameLocked: { color: '#738A9D' },
+  worldFooter: { alignItems: 'center', backgroundColor: '#10202F', borderRadius: 13, flexDirection: 'row', marginTop: 11, paddingHorizontal: 12, paddingVertical: 10 },
+  worldFooterText: { color: '#A9BDCA', flex: 1, fontFamily: 'SpaceGrotesk_600SemiBold', fontSize: 10, lineHeight: 14 },
+  worldFooterMark: { fontFamily: 'SpaceGrotesk_700Bold', fontSize: 16, marginLeft: 8 },
   challengeBoard: { gap: 10, marginTop: 14 },
   challengeCard: { backgroundColor: '#151F2E', borderColor: '#2A3C57', borderRadius: 19, borderWidth: 1, overflow: 'hidden', padding: 15, position: 'relative' },
   challengeRail: { bottom: 0, left: 0, opacity: 0.9, position: 'absolute', top: 0, width: 4 },

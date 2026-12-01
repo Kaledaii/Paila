@@ -39,6 +39,11 @@ yarn-error.*
 # typescript
 *.tsbuildinfo
 
-# generated native folders
+# iOS is generated for this Android-only project.
 /ios
-/android
+
+# Android contains our custom step-tracking service and must be versioned.
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/app/debug.keystore
